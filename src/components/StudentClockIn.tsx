@@ -7,43 +7,108 @@ import {
   AlertCircle, 
   CheckCircle2, 
   User, 
+  Users,
   Fingerprint,
   Loader2,
-  Globe
+  Globe,
+  QrCode,
+  X
 } from 'lucide-react';
 import { SignaturePad } from './SignaturePad';
+import { KnowledgeGraph } from './KnowledgeGraph';
 import { format } from 'date-fns';
 import { cn } from '../lib/utils';
+import { QRCodeSVG } from 'qrcode.react';
 
 export const StudentClockIn: React.FC = () => {
   const [activeSessions, setActiveSessions] = useState<any[]>([]);
+  const [allCourses, setAllCourses] = useState<string[]>(['IPP221', 'ATW306', 'SIA322', 'DIT100', 'DIT102']);
   const [selectedCourse, setSelectedCourse] = useState<string>('');
   const [selectedUnit, setSelectedUnit] = useState<string>('DIT100');
   const [formData, setFormData] = useState({ studentId: '', fullName: '' });
   const [mathChallenge, setMathChallenge] = useState({ a: 0, b: 0, result: 0 });
   const [userAnswer, setUserAnswer] = useState('');
   const [signature, setSignature] = useState('');
-  const [location, setLocation] = useState<{ lat: number, lng: number } | null>(null);
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const [message, setMessage] = useState('');
+  const [responseData, setResponseData] = useState<any>(null);
   const [currentTime, setCurrentTime] = useState(new Date());
+  const [showQR, setShowQR] = useState(false);
+  const [attendanceList, setAttendanceList] = useState<any[]>([]);
+
+  const selectedSession = activeSessions.find(s => s.courseCode === selectedCourse);
+  const timezone = selectedSession?.timezone || 'Australia/Perth'; // Default to Perth if none selected
 
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
     fetchActiveSessions();
-    getUserLocation();
+    fetchAllCourses();
     generateChallenge();
     return () => clearInterval(timer);
   }, []);
+
+  const fetchAllCourses = async () => {
+    try {
+      const res = await fetch('/api/schedules');
+      const data = await res.json();
+      const uniqueCodes = Array.from(new Set(data.map((s: any) => s.courseCode))) as string[];
+      if (uniqueCodes.length > 0) {
+        setAllCourses(uniqueCodes);
+        if (!selectedUnit) setSelectedUnit(uniqueCodes[0]);
+      }
+    } catch (err) {
+      console.error("Failed to fetch all courses", err);
+    }
+  };
+
+  const formatTime = (date: Date, tz: string) => {    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    }).format(date);
+  };
+
+  const formatDate = (date: Date, tz: string) => {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric'
+    }).format(date);
+  };
+
+  const getTimezoneLabel = (tz: string) => {
+    if (tz.includes('Adelaide')) return 'GMT+10:30';
+    if (tz.includes('Perth')) return 'GMT+8';
+    return 'UTC';
+  };
 
   useEffect(() => {
     const activeForUnit = activeSessions.filter(s => s.courseCode === selectedUnit);
     if (activeForUnit.length > 0) {
       setSelectedCourse(activeForUnit[0].courseCode);
+      fetchAttendanceList(activeForUnit[0].courseCode);
     } else {
       setSelectedCourse('');
+      setAttendanceList([]);
     }
   }, [selectedUnit, activeSessions]);
+
+  const fetchAttendanceList = async (courseCode: string) => {
+    try {
+      const sessionDate = format(new Date(), 'yyyy-MM-dd');
+      const res = await fetch(`/api/attendance-list?courseCode=${courseCode}&sessionDate=${sessionDate}`);
+      if (res.ok) {
+        const data = await res.json();
+        setAttendanceList(data);
+      }
+    } catch (err) {
+      console.error("Failed to fetch attendance list", err);
+    }
+  };
 
   const generateChallenge = () => {
     const a = Math.floor(Math.random() * 10) + 1;
@@ -62,26 +127,12 @@ export const StudentClockIn: React.FC = () => {
     }
   };
 
-  const getUserLocation = () => {
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => setLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-        (err) => console.error("Location error", err)
-      );
-    }
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (parseInt(userAnswer) !== mathChallenge.result) {
       setStatus('error');
       setMessage('Security verification failed. Incorrect calculation.');
       generateChallenge();
-      return;
-    }
-    if (!location) {
-      setStatus('error');
-      setMessage('Location access is required for clock-in.');
       return;
     }
     if (!signature) {
@@ -98,15 +149,17 @@ export const StudentClockIn: React.FC = () => {
         body: JSON.stringify({
           ...formData,
           courseCode: selectedUnit, // Use the selected unit code
-          lat: location.lat,
-          lng: location.lng,
+          lat: 0,
+          lng: 0,
           signature
         })
       });
       const data = await res.json();
       if (res.ok) {
+        setResponseData(data);
         setStatus('success');
         setMessage(data.isFlagged ? 'Clocked in with warnings: ' + data.flagReason : 'Attendance recorded successfully!');
+        fetchAttendanceList(selectedUnit);
       } else {
         setStatus('error');
         setMessage(data.error || 'Failed to record attendance');
@@ -118,28 +171,51 @@ export const StudentClockIn: React.FC = () => {
   };
 
   return (
-    <div className="max-w-md mx-auto p-6 space-y-8">
-      <header className="text-center space-y-2">
-        <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 mb-2">
-          <ShieldCheck size={32} />
+    <div className="max-w-md mx-auto p-6 space-y-8 relative">
+      <button 
+        onClick={() => setShowQR(true)}
+        className="absolute top-6 right-6 p-2 bg-white border border-zinc-200 rounded-full shadow-sm hover:bg-zinc-50 transition-colors text-zinc-600"
+        title="Show QR Code"
+      >
+        <QrCode size={20} />
+      </button>
+
+      <header className="text-center space-y-4 pt-4">
+        <div className="flex flex-col items-center gap-4">
+          <div className="bg-white p-4 rounded-2xl border-2 border-zinc-100 shadow-md">
+            <QRCodeSVG 
+              value="http://tiny.cc/ejoecas1" 
+              size={120}
+              level="H"
+              includeMargin={false}
+              fgColor="#18181b"
+            />
+          </div>
+          <div className="space-y-1">
+            <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-emerald-100 text-emerald-600 mb-1">
+              <ShieldCheck size={24} />
+            </div>
+            <h1 className="text-2xl font-bold tracking-tight text-zinc-900">Ejoe University Attendance</h1>
+            <p className="text-zinc-500 text-sm">Scan to Clock-In • Secure Session</p>
+          </div>
         </div>
-        <h1 className="text-3xl font-bold tracking-tight text-zinc-900">Ejoe University AI Attendance</h1>
-        <p className="text-zinc-500">Secure Multi-Campus Clock-In</p>
       </header>
 
       <div className="bg-zinc-900 text-white p-4 rounded-2xl shadow-xl space-y-3">
         <div className="flex justify-between items-center">
           <div className="flex items-center gap-2 text-sm opacity-70">
             <Globe size={14} />
-            <span>Server Time</span>
+            <span>Local Class Time</span>
           </div>
-          <div className="text-xs font-mono bg-white/10 px-2 py-1 rounded">UTC+0</div>
+          <div className="text-xs font-mono bg-white/10 px-2 py-1 rounded">
+            {getTimezoneLabel(timezone)}
+          </div>
         </div>
         <div className="text-4xl font-mono font-bold tracking-tighter">
-          {format(currentTime, 'HH:mm:ss')}
+          {formatTime(currentTime, timezone)}
         </div>
         <div className="text-xs opacity-50">
-          {format(currentTime, 'EEEE, MMMM do yyyy')}
+          {formatDate(currentTime, timezone)}
         </div>
       </div>
 
@@ -154,6 +230,16 @@ export const StudentClockIn: React.FC = () => {
             <div className="space-y-1">
               <h3 className="font-bold text-emerald-900 text-lg">Success!</h3>
               <p className="text-emerald-700 text-sm">{message}</p>
+              {responseData?.isLate ? (
+                <div className="mt-2 p-2 bg-orange-100 text-orange-800 rounded-lg text-xs font-bold">
+                  ⚠️ LATE COMER: You are {responseData.lateMinutes} minutes late.
+                </div>
+              ) : null}
+              {responseData?.totalLates > 0 ? (
+                <div className="mt-1 text-[10px] text-emerald-600 font-bold uppercase tracking-wider">
+                  Total Lateness History: {responseData.totalLates} times
+                </div>
+              ) : null}
             </div>
             <button 
               onClick={() => setStatus('idle')}
@@ -174,7 +260,7 @@ export const StudentClockIn: React.FC = () => {
                   onChange={(e) => setSelectedUnit(e.target.value)}
                   className="w-full p-3 bg-white border border-zinc-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none transition-all"
                 >
-                  {['IPP221', 'ATW306', 'SIA322', 'DIT100', 'DIT102'].map(unit => (
+                  {allCourses.map(unit => (
                     <option key={unit} value={unit}>{unit}</option>
                   ))}
                 </select>
@@ -234,28 +320,6 @@ export const StudentClockIn: React.FC = () => {
               </div>
 
               <div className="space-y-2">
-                <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-2">
-                  <MapPin size={14} /> Campus Location
-                </label>
-                <div className={cn(
-                  "p-3 rounded-xl border text-sm flex items-center justify-between",
-                  location ? "bg-zinc-50 border-zinc-200 text-zinc-600" : "bg-red-50 border-red-200 text-red-600"
-                )}>
-                  <div className="flex flex-col">
-                    <span className="font-medium">
-                      {location ? (
-                        activeSessions.find(s => s.courseCode === selectedCourse)?.campusName || "Detecting Campus..."
-                      ) : "Location Access Required"}
-                    </span>
-                    <span className="text-[10px] opacity-50">
-                      {location ? `${location.lat.toFixed(4)}, ${location.lng.toFixed(4)}` : "Please enable GPS"}
-                    </span>
-                  </div>
-                  {location && <CheckCircle2 size={16} className="text-emerald-500" />}
-                </div>
-              </div>
-
-              <div className="space-y-2">
                 <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Digital Signature</label>
                 <SignaturePad onSave={setSignature} />
               </div>
@@ -297,9 +361,127 @@ export const StudentClockIn: React.FC = () => {
         )}
       </AnimatePresence>
 
+      {/* Live Session Knowledge Graph */}
+      {activeSessions.filter(s => s.courseCode === selectedUnit).length > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="space-y-3"
+        >
+          <div className="flex items-center justify-between px-1">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-2">
+              <Globe size={14} className="text-indigo-500" /> Session Ecosystem
+            </h3>
+          </div>
+          <KnowledgeGraph 
+            isStudentView={true} 
+            courseCode={selectedUnit} 
+            sessionDate={format(new Date(), 'yyyy-MM-dd')}
+          />
+        </motion.div>
+      )}
+      
+      {/* Attendance List Section */}
+      {activeSessions.filter(s => s.courseCode === selectedUnit).length > 0 && (
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-white border border-zinc-200 rounded-2xl overflow-hidden shadow-sm"
+        >
+          <div className="p-4 border-bottom border-zinc-100 bg-zinc-50 flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-2">
+              <Users size={14} /> Attending Students ({attendanceList.length})
+            </h3>
+            <div className="text-[10px] font-medium text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full">
+              Live Session
+            </div>
+          </div>
+          <div className="max-h-60 overflow-y-auto">
+            {attendanceList.length > 0 ? (
+              <div className="divide-y divide-zinc-100">
+                {attendanceList.map((record, idx) => (
+                  <div key={idx} className="p-3 flex items-center justify-between hover:bg-zinc-50 transition-colors">
+                    <div className="flex items-center gap-3">
+                      <div className="w-8 h-8 rounded-full bg-zinc-100 flex items-center justify-center text-xs font-bold text-zinc-500">
+                        {record.fullName.charAt(0)}
+                      </div>
+                      <div>
+                        <div className="text-sm font-medium text-zinc-900">{record.fullName}</div>
+                        <div className="text-[10px] text-zinc-400">
+                          {new Date(record.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </div>
+                      </div>
+                    </div>
+                    {record.isLate && (
+                      <span className="text-[10px] font-bold text-orange-600 bg-orange-50 px-2 py-0.5 rounded">
+                        LATE
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-8 text-center space-y-2">
+                <div className="text-zinc-300 flex justify-center">
+                  <Users size={32} />
+                </div>
+                <p className="text-sm text-zinc-400">No students have clocked in yet.</p>
+              </div>
+            )}
+          </div>
+        </motion.div>
+      )}
+
       <footer className="text-center text-[10px] text-zinc-400 uppercase tracking-[0.2em]">
         AI Fraud Detection Active • Secure Session Token
       </footer>
+
+      {/* QR Code Modal */}
+      <AnimatePresence>
+        {showQR && (
+          <motion.div 
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4"
+            onClick={() => setShowQR(false)}
+          >
+            <motion.div 
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white p-8 rounded-3xl shadow-2xl relative max-w-sm w-full text-center space-y-6"
+              onClick={e => e.stopPropagation()}
+            >
+              <button 
+                onClick={() => setShowQR(false)}
+                className="absolute top-4 right-4 p-2 text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 rounded-full transition-colors"
+              >
+                <X size={20} />
+              </button>
+              
+              <div className="space-y-2">
+                <h3 className="text-2xl font-bold text-zinc-900">Scan to Clock In</h3>
+                <p className="text-sm text-zinc-500">Scan this QR code with your phone camera to open the attendance system.</p>
+              </div>
+
+              <div className="bg-white p-4 rounded-2xl border-2 border-zinc-100 inline-block">
+                <QRCodeSVG 
+                  value="http://tiny.cc/ejoecas1" 
+                  size={240}
+                  level="H"
+                  includeMargin={false}
+                  fgColor="#18181b"
+                />
+              </div>
+              
+              <div className="text-xs font-mono text-zinc-400 break-all bg-zinc-50 p-3 rounded-xl border border-zinc-100">
+                tiny.cc/ejoecas1
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

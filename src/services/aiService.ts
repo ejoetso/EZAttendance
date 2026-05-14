@@ -34,7 +34,7 @@ export async function processAdminPrompt(prompt: string, adminPassword: string) 
     const results = [];
     for (const call of functionCalls) {
       if (call.name === "insertAttendance") {
-        const res = await fetch(`${process.env.APP_URL || ''}/api/admin/ai-insert`, {
+        const res = await fetch(`/api/admin/ai-insert`, {
           method: 'POST',
           headers: { 
             'Content-Type': 'application/json',

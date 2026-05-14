@@ -4,7 +4,6 @@ import {
   Users, 
   AlertTriangle, 
   FileText, 
-  Map, 
   Search, 
   Download, 
   Filter, 
@@ -14,12 +13,15 @@ import {
   Play,
   Square,
   Timer,
-  MessageSquare,
-  Send,
-  Sparkles
+  Globe,
+  ArrowUpDown,
+  Plus,
+  QrCode,
+  X
 } from 'lucide-react';
 import { format } from 'date-fns';
-import { processAdminPrompt } from '../services/aiService';
+import { QRCodeSVG } from 'qrcode.react';
+import { KnowledgeGraph } from './KnowledgeGraph';
 
 export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPassword }) => {
   const [stats, setStats] = useState<any>(null);
@@ -27,31 +29,110 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
   const [schedules, setSchedules] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('all');
-  
-  // AI Chat State
-  const [aiPrompt, setAiPrompt] = useState('');
-  const [aiResponse, setAiResponse] = useState('');
-  const [isAiLoading, setIsAiLoading] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [dateFilter, setDateFilter] = useState('');
+  const [editingRecord, setEditingRecord] = useState<any>(null);
+  const [dbStatus, setDbStatus] = useState<any>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [showQR, setShowQR] = useState(false);
+  const [sortConfig, setSortConfig] = useState<{ key: string, direction: 'asc' | 'desc' } | null>({ key: 'timestamp', direction: 'desc' });
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
+  const [isAddingSchedule, setIsAddingSchedule] = useState(false);
+  const [firestoreHistory, setFirestoreHistory] = useState<any[]>([]);
+  const [loadingFirestore, setLoadingFirestore] = useState(false);
+  const [migrating, setMigrating] = useState(false);
+  const [showFirestoreModal, setShowFirestoreModal] = useState(false);
+  const [newSchedule, setNewSchedule] = useState({
+    courseCode: '',
+    courseName: '',
+    dayOfWeek: 'Monday',
+    startTime: '09:00',
+    endTime: '12:00',
+    timezone: 'Australia/Perth',
+    campusName: 'Perth Campus'
+  });
 
   useEffect(() => {
     fetchData();
+    checkDbStatus();
   }, []);
 
-  const handleAiSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!aiPrompt.trim()) return;
-    
-    setIsAiLoading(true);
-    setAiResponse('Thinking...');
+  const checkDbStatus = async () => {
+    const headers = { 'x-admin-password': adminPassword || '' };
     try {
-      const result = await processAdminPrompt(aiPrompt, adminPassword || '');
-      setAiResponse(result || 'No response from AI.');
-      fetchData(); // Refresh data after AI action
+      const res = await fetch('/api/admin/db-check', { headers });
+      const data = await res.json();
+      setDbStatus(data);
     } catch (err) {
-      setAiResponse('Error processing AI request.');
+      console.error(err);
+    }
+  };
+
+  const fetchFirestoreHistory = async () => {
+    setLoadingFirestore(true);
+    setShowFirestoreModal(true);
+    const headers = { 'x-admin-password': adminPassword || '' };
+    try {
+      const res = await fetch('/api/admin/firestore-history', { headers });
+      const data = await res.json();
+      if (data.records) {
+        setFirestoreHistory(data.records);
+      } else if (data.error) {
+        alert(`Firestore Error: ${data.error}\n\n${data.details || ''}`);
+      }
+    } catch (err) {
+      alert('Failed to fetch Firestore history');
     } finally {
-      setIsAiLoading(false);
-      setAiPrompt('');
+      setLoadingFirestore(false);
+    }
+  };
+
+  const handleMigration = async () => {
+    if (!confirm('This will extract all records from Firestore and save them to your local SQLite database. Duplicates will be skipped. Proceed?')) return;
+    
+    setMigrating(true);
+    const headers = { 
+      'Content-Type': 'application/json',
+      'x-admin-password': adminPassword || '' 
+    };
+    try {
+      const res = await fetch('/api/admin/migrate-from-firestore', { method: 'POST', headers });
+      const data = await res.json();
+      if (data.success) {
+        alert(`Migration successful!\n\n- Migrated: ${data.migratedCount}\n- Skipped (Duplicates): ${data.skippedCount}\n- Total Cloud Records: ${data.totalFound}`);
+        fetchData();
+        checkDbStatus();
+      } else {
+        alert(`Migration failed: ${data.error}`);
+      }
+    } catch (err) {
+      alert('Network error during migration');
+    } finally {
+      setMigrating(false);
+    }
+  };
+
+  const handleManualSync = async () => {
+    setSyncing(true);
+    const headers = { 
+      'Content-Type': 'application/json',
+      'x-admin-password': adminPassword || '' 
+    };
+    try {
+      const res = await fetch('/api/admin/db-sync', { method: 'POST', headers });
+      const data = await res.json();
+      if (data.success) {
+        alert(`Sync successful! ${data.syncedCount} records migrated.`);
+        checkDbStatus();
+        fetchData();
+      } else {
+        alert(`Sync failed: ${data.error}`);
+      }
+    } catch (err) {
+      alert('Network error during sync');
+    } finally {
+      setSyncing(false);
     }
   };
 
@@ -64,13 +145,39 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
         fetch('/api/admin/records', { headers }),
         fetch('/api/schedules')
       ]);
-      setStats(await statsRes.json());
-      setRecords(await recordsRes.json());
-      setSchedules(await schedulesRes.json());
+      const statsData = await statsRes.json();
+      const recordsData = await recordsRes.json();
+      const schedulesData = await schedulesRes.json();
+      
+      setStats(statsData);
+      setRecords(recordsData);
+      setSchedules(schedulesData);
+      setHasMore(recordsData.length === 500);
     } catch (err) {
       console.error(err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    const headers = { 'x-admin-password': adminPassword || '' };
+    const lastRecord = records[records.length - 1];
+    const lastTimestamp = lastRecord?.timestamp;
+    
+    try {
+      const res = await fetch(`/api/admin/records?lastTimestamp=${encodeURIComponent(lastTimestamp)}`, { headers });
+      const newRecords = await res.json();
+      if (newRecords.length < 500) {
+        setHasMore(false);
+      }
+      setRecords(prev => [...prev, ...newRecords]);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoadingMore(false);
     }
   };
 
@@ -91,19 +198,126 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
   };
 
   const filteredRecords = records.filter(r => {
-    if (filter === 'flagged') return r.isFlagged === 1;
-    if (filter === 'clean') return r.isFlagged === 0;
-    return true;
+    // Category Filter
+    const matchesCategory = 
+      filter === 'all' || 
+      (filter === 'flagged' && r.isFlagged === 1) || 
+      (filter === 'clean' && r.isFlagged === 0) || 
+      (filter === 'late' && r.isLate === 1);
+    
+    // Search Filter
+    const searchLower = searchTerm.toLowerCase();
+    const matchesSearch = 
+      r.fullName.toLowerCase().includes(searchLower) || 
+      r.studentId.toLowerCase().includes(searchLower) || 
+      r.courseCode.toLowerCase().includes(searchLower);
+
+    // Date Filter
+    const matchesDate = !dateFilter || r.sessionDate === dateFilter;
+
+    return matchesCategory && matchesSearch && matchesDate;
   });
+
+  const sortedRecords = React.useMemo(() => {
+    let sortableRecords = [...filteredRecords];
+    if (sortConfig !== null) {
+      sortableRecords.sort((a, b) => {
+        let aValue = a[sortConfig.key];
+        let bValue = b[sortConfig.key];
+        
+        if (sortConfig.key === 'fullName') {
+          aValue = a.fullName.toLowerCase();
+          bValue = b.fullName.toLowerCase();
+        }
+        
+        if (aValue < bValue) return sortConfig.direction === 'asc' ? -1 : 1;
+        if (aValue > bValue) return sortConfig.direction === 'asc' ? 1 : -1;
+        return 0;
+      });
+    }
+    return sortableRecords;
+  }, [filteredRecords, sortConfig]);
+
+  const requestSort = (key: string) => {
+    let direction: 'asc' | 'desc' = 'asc';
+    if (sortConfig && sortConfig.key === key && sortConfig.direction === 'asc') {
+      direction = 'desc';
+    }
+    setSortConfig({ key, direction });
+  };
+
+  const updateRecord = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await fetch('/api/admin/update-record', {
+        method: 'POST',
+        headers: { 
+          'Content-Type': 'application/json',
+          'x-admin-password': adminPassword || ''
+        },
+        body: JSON.stringify(editingRecord)
+      });
+      setEditingRecord(null);
+      fetchData();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const deleteRecord = async (id: number) => {
+    if (!confirm('Are you sure you want to delete this record?')) return;
+    try {
+      await fetch(`/api/admin/records/${id}`, {
+        method: 'DELETE',
+        headers: { 'x-admin-password': adminPassword || '' }
+      });
+      fetchData();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleAddSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await fetch('/api/admin/schedules', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-password': adminPassword || ''
+        },
+        body: JSON.stringify(newSchedule)
+      });
+      setIsAddingSchedule(false);
+      setNewSchedule({
+        courseCode: '',
+        courseName: '',
+        dayOfWeek: 'Monday',
+        startTime: '09:00',
+        endTime: '12:00',
+        timezone: 'Australia/Perth',
+        campusName: 'Perth Campus'
+      });
+      fetchData();
+    } catch (err) {
+      console.error(err);
+    }
+  };
 
   return (
     <div className="p-8 space-y-8 bg-zinc-50 min-h-screen">
       <header className="flex justify-between items-end">
         <div className="space-y-1">
-          <h1 className="text-3xl font-bold tracking-tight text-zinc-900">Ejoe Admin Command Center</h1>
-          <p className="text-zinc-500">Multi-Campus Attendance Monitoring</p>
+          <h1 className="text-3xl font-bold tracking-tight text-zinc-900">Ejoe University Attendance Record System</h1>
+          <p className="text-zinc-500">Multi-Campus Attendance Monitoring & Management</p>
         </div>
         <div className="flex gap-3">
+          <button 
+            onClick={() => setShowQR(true)}
+            className="flex items-center gap-2 px-4 py-2 bg-white border border-zinc-200 text-zinc-700 rounded-lg font-medium hover:bg-zinc-50 transition-colors shadow-sm"
+          >
+            <QrCode size={18} /> Show QR Code
+          </button>
           <button 
             onClick={fetchData}
             className="p-2 bg-white border border-zinc-200 rounded-lg hover:bg-zinc-50 transition-colors"
@@ -132,25 +346,70 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
           isAlert
         />
         <StatCard 
+          icon={<Timer className="text-orange-500" />} 
+          label="Late Comers" 
+          value={stats?.late || 0} 
+          trend="Arrived after start"
+        />
+        <StatCard 
           icon={<BarChart3 className="text-emerald-500" />} 
           label="Active Courses" 
           value={stats?.byCourse?.length || 0} 
           trend="Across 2 campuses"
         />
-        <StatCard 
-          icon={<Map className="text-purple-500" />} 
-          label="Campus Nodes" 
-          value="2" 
-          trend="Adelaide & Perth"
-        />
       </div>
 
-      {/* Session Control & AI Chat */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <div className="bg-white p-6 rounded-2xl border border-zinc-200 shadow-sm space-y-4">
+      {/* Knowledge Graph Section */}
+      <KnowledgeGraph adminPassword={adminPassword} />
+
+      {/* Database Status */}
+      <div className="bg-white p-6 rounded-2xl border border-zinc-200 shadow-sm space-y-4">
+        <div className="flex justify-between items-center">
           <h2 className="font-bold text-zinc-900 flex items-center gap-2">
-            <Timer size={18} /> Manual Session Control
+            <Globe size={18} className="text-blue-500" /> Database Status
           </h2>
+          <div className="flex gap-2">
+            <button 
+              onClick={handleManualSync}
+              disabled={syncing}
+              className="flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 transition-all disabled:opacity-50"
+            >
+              {syncing ? <RefreshCw size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+              Sync to Cloud (Manual)
+            </button>
+            <button 
+              onClick={fetchFirestoreHistory}
+              className="flex items-center gap-2 px-4 py-2 bg-blue-50 text-blue-600 rounded-lg text-xs font-bold hover:bg-blue-100 transition-all"
+            >
+              <Globe size={14} /> Check Cloud History
+            </button>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 gap-4">
+          <div className="p-4 bg-zinc-50 rounded-xl border border-zinc-100 flex items-center justify-between">
+            <div>
+              <div className="text-xs font-bold text-zinc-400 uppercase">Local SQLite Database</div>
+              <div className="text-lg font-bold text-zinc-900">{dbStatus?.counts?.sqliteRecords || 0} Records</div>
+            </div>
+            <div className="px-2 py-1 bg-emerald-100 text-emerald-600 rounded text-[10px] font-bold">CONNECTED</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Session Control */}
+      <div className="grid grid-cols-1 gap-6">
+        <div className="bg-white p-6 rounded-2xl border border-zinc-200 shadow-sm space-y-4">
+          <div className="flex justify-between items-center">
+            <h2 className="font-bold text-zinc-900 flex items-center gap-2">
+              <Timer size={18} /> Course Schedules
+            </h2>
+            <button 
+              onClick={() => setIsAddingSchedule(true)}
+              className="flex items-center gap-1 px-3 py-1.5 bg-zinc-900 text-white rounded-lg text-xs font-bold hover:bg-zinc-800 transition-all"
+            >
+              <Plus size={14} /> Add Schedule
+            </button>
+          </div>
           <div className="space-y-3">
             {schedules.map(s => (
               <div key={s.courseCode} className="flex items-center justify-between p-3 bg-zinc-50 rounded-xl border border-zinc-100">
@@ -170,32 +429,6 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
                 </button>
               </div>
             ))}
-          </div>
-        </div>
-
-        <div className="bg-white p-6 rounded-2xl border border-zinc-200 shadow-sm space-y-4">
-          <h2 className="font-bold text-zinc-900 flex items-center gap-2">
-            <Sparkles size={18} className="text-purple-500" /> AI Attendance Assistant
-          </h2>
-          <div className="space-y-4">
-            <div className="bg-zinc-50 p-4 rounded-xl min-h-[100px] text-sm text-zinc-600 border border-zinc-100">
-              {aiResponse || "Ask me to insert records, e.g., 'Add attendance for John Doe S99999 for DIT100 on 2025-03-20'"}
-            </div>
-            <form onSubmit={handleAiSubmit} className="flex gap-2">
-              <input
-                type="text"
-                value={aiPrompt}
-                onChange={(e) => setAiPrompt(e.target.value)}
-                placeholder="Type your command..."
-                className="flex-1 px-4 py-2 bg-white border border-zinc-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-purple-500 transition-all"
-              />
-              <button
-                disabled={isAiLoading}
-                className="p-2 bg-purple-600 text-white rounded-xl hover:bg-purple-700 transition-colors disabled:opacity-50"
-              >
-                {isAiLoading ? <RefreshCw className="animate-spin" size={20} /> : <Send size={20} />}
-              </button>
-            </form>
           </div>
         </div>
       </div>
@@ -226,15 +459,34 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
               >
                 Clean
               </button>
+              <button 
+                onClick={() => setFilter('late')}
+                className={`px-3 py-1 rounded-md transition-all ${filter === 'late' ? 'bg-white shadow-sm text-orange-600' : 'text-zinc-500'}`}
+              >
+                Late
+              </button>
             </div>
           </div>
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" size={16} />
-            <input 
-              type="text" 
-              placeholder="Search student or course..." 
-              className="pl-10 pr-4 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-zinc-900 transition-all w-64"
-            />
+          <div className="flex items-center gap-3">
+            <div className="relative">
+              <Filter className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" size={14} />
+              <input 
+                type="date" 
+                value={dateFilter}
+                onChange={(e) => setDateFilter(e.target.value)}
+                className="pl-9 pr-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-zinc-900 transition-all"
+              />
+            </div>
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" size={16} />
+              <input 
+                type="text" 
+                placeholder="Search student or course..." 
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="pl-10 pr-4 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-zinc-900 transition-all w-64"
+              />
+            </div>
           </div>
         </div>
 
@@ -242,16 +494,26 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-zinc-50 text-zinc-500 text-[10px] uppercase tracking-wider font-bold">
-                <th className="px-6 py-4">Student</th>
-                <th className="px-6 py-4">Course</th>
-                <th className="px-6 py-4">Time (Server)</th>
-                <th className="px-6 py-4">IP Address</th>
-                <th className="px-6 py-4">Status</th>
+                <th className="px-6 py-4 cursor-pointer hover:bg-zinc-100 transition-colors" onClick={() => requestSort('fullName')}>
+                  <div className="flex items-center gap-1">Student <ArrowUpDown size={12} /></div>
+                </th>
+                <th className="px-6 py-4 cursor-pointer hover:bg-zinc-100 transition-colors" onClick={() => requestSort('courseCode')}>
+                  <div className="flex items-center gap-1">Course <ArrowUpDown size={12} /></div>
+                </th>
+                <th className="px-6 py-4 cursor-pointer hover:bg-zinc-100 transition-colors" onClick={() => requestSort('timestamp')}>
+                  <div className="flex items-center gap-1">Time (Server) <ArrowUpDown size={12} /></div>
+                </th>
+                <th className="px-6 py-4 cursor-pointer hover:bg-zinc-100 transition-colors" onClick={() => requestSort('ipAddress')}>
+                  <div className="flex items-center gap-1">IP Address <ArrowUpDown size={12} /></div>
+                </th>
+                <th className="px-6 py-4 cursor-pointer hover:bg-zinc-100 transition-colors" onClick={() => requestSort('isFlagged')}>
+                  <div className="flex items-center gap-1">Status <ArrowUpDown size={12} /></div>
+                </th>
                 <th className="px-6 py-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100">
-              {filteredRecords.map((record) => (
+              {sortedRecords.map((record) => (
                 <tr key={record.id} className="hover:bg-zinc-50/50 transition-colors group">
                   <td className="px-6 py-4">
                     <div className="flex items-center gap-3">
@@ -277,32 +539,306 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
                     <code className="text-[10px] text-zinc-500">{record.ipAddress}</code>
                   </td>
                   <td className="px-6 py-4">
-                    {record.isFlagged ? (
-                      <div className="flex items-center gap-1.5 text-red-600 text-xs font-medium">
-                        <AlertTriangle size={14} />
-                        <span>Flagged</span>
-                        <div className="hidden group-hover:block absolute bg-zinc-900 text-white p-2 rounded shadow-xl z-10 w-48 -mt-16">
-                          {record.flagReason}
+                    <div className="space-y-1">
+                      {record.isFlagged ? (
+                        <div className="flex items-center gap-1.5 text-red-600 text-xs font-medium">
+                          <AlertTriangle size={14} />
+                          <span>Flagged</span>
                         </div>
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-1.5 text-emerald-600 text-xs font-medium">
-                        <CheckCircle2 size={14} />
-                        <span>Verified</span>
-                      </div>
-                    )}
+                      ) : (
+                        <div className="flex items-center gap-1.5 text-emerald-600 text-xs font-medium">
+                          <CheckCircle2 size={14} />
+                          <span>Verified</span>
+                        </div>
+                      )}
+                      {record.isLate ? (
+                        <div className="flex items-center gap-1.5 text-orange-600 text-[10px] font-bold uppercase">
+                          <Timer size={12} />
+                          <span>Late ({record.lateMinutes}m)</span>
+                        </div>
+                      ) : null}
+                    </div>
                   </td>
                   <td className="px-6 py-4 text-right">
-                    <button className="p-2 text-zinc-400 hover:text-zinc-900 transition-colors">
-                      <ExternalLink size={16} />
-                    </button>
+                    <div className="flex justify-end gap-2">
+                      <button 
+                        onClick={() => setEditingRecord(record)}
+                        className="p-2 text-zinc-400 hover:text-zinc-900 transition-colors"
+                      >
+                        <FileText size={16} />
+                      </button>
+                      <button 
+                        onClick={() => deleteRecord(record.id)}
+                        className="p-2 text-zinc-400 hover:text-red-600 transition-colors"
+                      >
+                        <AlertTriangle size={16} />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+          
+          {hasMore && (
+            <div className="p-6 border-t border-zinc-100 flex justify-center bg-zinc-50/30">
+              <button 
+                onClick={loadMore}
+                disabled={loadingMore}
+                className="flex items-center gap-2 px-6 py-2 bg-white border border-zinc-200 text-zinc-600 rounded-full text-sm font-bold hover:bg-zinc-50 hover:text-zinc-900 transition-all shadow-sm disabled:opacity-50"
+              >
+                {loadingMore ? (
+                  <><RefreshCw size={16} className="animate-spin" /> Loading...</>
+                ) : (
+                  <>Load More Records</>
+                )}
+              </button>
+            </div>
+          )}
         </div>
       </div>
+      {/* Add Schedule Modal */}
+      {isAddingSchedule && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-zinc-200">
+            <div className="p-6 border-b border-zinc-100 bg-zinc-50">
+              <h3 className="text-lg font-bold text-zinc-900">Add New Course Schedule</h3>
+            </div>
+            <form onSubmit={handleAddSchedule} className="p-6 space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Course Code</label>
+                  <input required type="text" value={newSchedule.courseCode} onChange={e => setNewSchedule({...newSchedule, courseCode: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900" placeholder="e.g. CS101" />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Course Name</label>
+                  <input required type="text" value={newSchedule.courseName} onChange={e => setNewSchedule({...newSchedule, courseName: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900" placeholder="e.g. Intro to CS" />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Day of Week</label>
+                  <select value={newSchedule.dayOfWeek} onChange={e => setNewSchedule({...newSchedule, dayOfWeek: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900">
+                    {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map(d => <option key={d} value={d}>{d}</option>)}
+                  </select>
+                </div>
+                <div className="space-y-2">
+                  <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Campus</label>
+                  <input required type="text" value={newSchedule.campusName} onChange={e => setNewSchedule({...newSchedule, campusName: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900" placeholder="e.g. Main Campus" />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Start Time</label>
+                  <input required type="time" value={newSchedule.startTime} onChange={e => setNewSchedule({...newSchedule, startTime: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900" />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">End Time</label>
+                  <input required type="time" value={newSchedule.endTime} onChange={e => setNewSchedule({...newSchedule, endTime: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900" />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Timezone</label>
+                <select value={newSchedule.timezone} onChange={e => setNewSchedule({...newSchedule, timezone: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900">
+                  <option value="Australia/Perth">Australia/Perth (GMT+8)</option>
+                  <option value="Australia/Adelaide">Australia/Adelaide (GMT+10:30)</option>
+                  <option value="Australia/Sydney">Australia/Sydney (GMT+10/11)</option>
+                  <option value="Asia/Singapore">Asia/Singapore (GMT+8)</option>
+                </select>
+              </div>
+              <div className="flex gap-3 pt-4">
+                <button type="button" onClick={() => setIsAddingSchedule(false)} className="flex-1 py-2 bg-zinc-100 text-zinc-600 rounded-lg font-bold hover:bg-zinc-200 transition-all">Cancel</button>
+                <button type="submit" className="flex-1 py-2 bg-zinc-900 text-white rounded-lg font-bold hover:bg-zinc-800 transition-all">Add Schedule</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Modal */}
+      {editingRecord && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-zinc-200">
+            <div className="p-6 border-b border-zinc-100 bg-zinc-50">
+              <h3 className="text-lg font-bold text-zinc-900">Edit Attendance Record</h3>
+              <p className="text-xs text-zinc-500">Student: {editingRecord.fullName} ({editingRecord.studentId})</p>
+            </div>
+            <form onSubmit={updateRecord} className="p-6 space-y-4">
+              <div className="space-y-2">
+                <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Status</label>
+                <div className="flex gap-4">
+                  <label className="flex items-center gap-2 text-sm">
+                    <input 
+                      type="checkbox" 
+                      checked={editingRecord.isFlagged === 1} 
+                      onChange={e => setEditingRecord({...editingRecord, isFlagged: e.target.checked ? 1 : 0})}
+                    />
+                    Flagged
+                  </label>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input 
+                      type="checkbox" 
+                      checked={editingRecord.isLate === 1} 
+                      onChange={e => setEditingRecord({...editingRecord, isLate: e.target.checked ? 1 : 0})}
+                    />
+                    Late
+                  </label>
+                </div>
+              </div>
+              <div className="space-y-2">
+                <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Flag Reason</label>
+                <textarea 
+                  value={editingRecord.flagReason || ''} 
+                  onChange={e => setEditingRecord({...editingRecord, flagReason: e.target.value})}
+                  className="w-full p-3 border border-zinc-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-zinc-900 h-24"
+                  placeholder="Reason for flagging..."
+                />
+              </div>
+              <div className="flex gap-3 pt-4">
+                <button 
+                  type="button"
+                  onClick={() => setEditingRecord(null)}
+                  className="flex-1 py-2 bg-zinc-100 text-zinc-600 rounded-lg font-bold hover:bg-zinc-200 transition-all"
+                >
+                  Cancel
+                </button>
+                <button 
+                  type="submit"
+                  className="flex-1 py-2 bg-zinc-900 text-white rounded-lg font-bold hover:bg-zinc-800 transition-all"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* QR Code Modal for Admin */}
+      {showQR && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4" onClick={() => setShowQR(false)}>
+          <div 
+            className="bg-white p-12 rounded-3xl shadow-2xl relative max-w-lg w-full text-center space-y-8"
+            onClick={e => e.stopPropagation()}
+          >
+            <button 
+              onClick={() => setShowQR(false)}
+              className="absolute top-6 right-6 p-2 text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 rounded-full transition-colors"
+            >
+              <X size={24} />
+            </button>
+            
+            <div className="space-y-3">
+              <h3 className="text-3xl font-bold text-zinc-900">Student Clock-In</h3>
+              <p className="text-zinc-500 text-lg">Project this QR code for students to scan and clock in.</p>
+            </div>
+
+            <div className="bg-white p-6 rounded-3xl border-2 border-zinc-100 inline-block shadow-sm">
+              <QRCodeSVG 
+                value="http://tiny.cc/ejoecas1" 
+                size={320}
+                level="H"
+                includeMargin={false}
+                fgColor="#18181b"
+              />
+            </div>
+            
+            <div className="text-sm font-mono text-zinc-500 break-all bg-zinc-50 p-4 rounded-xl border border-zinc-100">
+              tiny.cc/ejoecas1
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Firestore History Modal */}
+      {showFirestoreModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-8 max-w-4xl w-full max-h-[85vh] flex flex-col space-y-6 relative animate-in fade-in zoom-in duration-300">
+            <button 
+              onClick={() => setShowFirestoreModal(false)}
+              className="absolute top-6 right-6 p-2 text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 rounded-full transition-colors"
+            >
+              <X size={24} />
+            </button>
+            
+            <div className="flex items-center justify-between">
+              <div className="space-y-1">
+                <h3 className="text-2xl font-bold text-zinc-900 flex items-center gap-2">
+                  <Globe className="text-blue-500" /> Cloud History (Firestore)
+                </h3>
+                <p className="text-zinc-500">Showing last 100 records stored in the cloud</p>
+              </div>
+              <div className="flex gap-3">
+                <button 
+                  onClick={handleMigration}
+                  disabled={migrating || loadingFirestore}
+                  className="flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 transition-all disabled:opacity-50"
+                >
+                  {migrating ? <RefreshCw size={14} className="animate-spin" /> : <Download size={14} />}
+                  Extract All to Local SQLite
+                </button>
+                <button 
+                  onClick={fetchFirestoreHistory}
+                  disabled={loadingFirestore}
+                  className="p-3 bg-zinc-100 rounded-xl hover:bg-zinc-200 transition-colors"
+                >
+                  <RefreshCw size={20} className={loadingFirestore ? "animate-spin" : ""} />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-auto border border-zinc-100 rounded-2xl">
+              {loadingFirestore ? (
+                <div className="flex flex-col items-center justify-center h-64 space-y-4">
+                  <RefreshCw className="animate-spin text-zinc-400" size={40} />
+                  <p className="text-zinc-500 font-medium">Fetching from Cloud...</p>
+                </div>
+              ) : firestoreHistory.length === 0 ? (
+                <div className="flex flex-col items-center justify-center h-64 space-y-2">
+                  <FileText className="text-zinc-300" size={64} />
+                  <p className="text-zinc-500 font-medium">No records found in Firestore</p>
+                </div>
+              ) : (
+                <table className="w-full text-left border-collapse">
+                  <thead className="sticky top-0 bg-zinc-50 border-b border-zinc-100">
+                    <tr>
+                      <th className="px-6 py-4 text-xs font-bold text-zinc-400 uppercase tracking-wider">Student</th>
+                      <th className="px-6 py-4 text-xs font-bold text-zinc-400 uppercase tracking-wider">Course</th>
+                      <th className="px-6 py-4 text-xs font-bold text-zinc-400 uppercase tracking-wider">Time</th>
+                      <th className="px-6 py-4 text-xs font-bold text-zinc-400 uppercase tracking-wider">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-100">
+                    {firestoreHistory.map((r, idx) => (
+                      <tr key={r.id || idx} className="hover:bg-zinc-50 transition-colors">
+                        <td className="px-6 py-4">
+                          <div className="font-bold text-zinc-900">{r.fullName}</div>
+                          <div className="text-xs text-zinc-500">{r.studentId}</div>
+                        </td>
+                        <td className="px-6 py-4">
+                          <div className="text-sm text-zinc-700">{r.courseCode}</div>
+                        </td>
+                        <td className="px-6 py-4">
+                          <div className="text-sm text-zinc-700">
+                            {r.timestamp ? format(new Date(r.timestamp), 'MMM dd, HH:mm') : 'N/A'}
+                          </div>
+                        </td>
+                        <td className="px-6 py-4">
+                          {r.isFlagged ? (
+                            <span className="px-2 py-1 bg-red-100 text-red-600 rounded-full text-[10px] font-bold">FLAGGED</span>
+                          ) : (
+                            <span className="px-2 py-1 bg-emerald-100 text-emerald-600 rounded-full text-[10px] font-bold">CLEAN</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

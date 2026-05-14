@@ -1,7 +1,5 @@
 {
-  "name": "Ejoe University AI Attendance",
-  "description": "Secure Multi-campus AI Attendance System for Ejoe University with geo-fencing and fraud detection.",
-  "requestFramePermissions": [
-    "geolocation"
-  ]
+  "name": "Ejoe University Attendance Record System",
+  "description": "Multi-campus secure attendance system with timezone detection and AI fraud monitoring.",
+  "requestFramePermissions": []
 }
