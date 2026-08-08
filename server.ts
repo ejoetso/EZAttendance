@@ -120,6 +120,12 @@ const seedData = [
   ["ISYS1006", "Information Systems", "Friday", "08:30", "10:30", "Australia/Perth", 0, 0, "Perth Campus"],
   ["DATA2001", "Data Science", "Friday", "10:30", "12:30", "Australia/Perth", 0, 0, "Perth Campus"],
   ["PROG2007", "Programming", "Friday", "13:00", "15:00", "Australia/Perth", 0, 0, "Perth Campus"],
+  ["COMP1001", "Data Communications and Networks", "Friday", "08:30", "10:30", "Australia/Perth", 0, 0, "Perth Campus"],
+  ["COMP1002", "Foundations of Computing", "Friday", "10:30", "12:30", "Australia/Perth", 0, 0, "Perth Campus"],
+  ["COMP1006", "Foundations of Computing", "Friday", "12:30", "14:30", "Australia/Perth", 0, 0, "Perth Campus"],
+  ["COMP1007", "COMP1007", "Friday", "11:00", "13:00", "Australia/Perth", 0, 0, "Perth Campus"],
+  ["ISYS6001", "ISYS6001", "Friday", "09:00", "11:00", "Australia/Perth", 0, 0, "Perth Campus"],
+  ["PBT205", "PBT205", "Monday", "08:00", "11:00", "Australia/Adelaide", 0, 0, "Adelaide Campus"],
 ];
 
 const insert = db.prepare(`
@@ -132,6 +138,9 @@ seedData.forEach(row => {
   // Pass the courseCode (row[0]) as the 10th parameter for the WHERE NOT EXISTS check
   insert.run(...row, row[0]);
 });
+
+// One-off update for PBT205 to fix location
+db.exec("UPDATE courseSchedules SET timezone='Australia/Adelaide', campusName='Adelaide Campus' WHERE courseCode='PBT205'");
 
 async function startServer() {
   const app = express();
@@ -739,6 +748,82 @@ async function startServer() {
     }
 
     res.json({ success: true, isFlagged, flagReason, isLate, lateMinutes, totalLates: lateCount });
+  });
+
+  app.get("/api/students", async (req, res) => {
+    try {
+      const fs = checkFirestore();
+      if (fs) {
+        try {
+          const snapshot = await fs.collection("attendanceRecords").select("studentId", "fullName").get();
+          const studentMap = new Map<string, string>();
+          snapshot.docs.forEach(doc => {
+            const data = doc.data();
+            if (data.studentId && data.fullName) {
+              studentMap.set(data.studentId, data.fullName);
+            }
+          });
+          const students = Array.from(studentMap.entries()).map(([studentId, fullName]) => ({ studentId, fullName }));
+          if (students.length > 0) return res.json(students);
+        } catch (error) {
+          handleFirestoreError(error);
+        }
+      }
+
+      const students = db.prepare("SELECT DISTINCT studentId, fullName FROM attendanceRecords WHERE studentId IS NOT NULL AND studentId != '' ORDER BY studentId ASC").all();
+      res.json(students);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/admin/manual-checkin", adminAuth, async (req, res) => {
+    const { studentId, fullName, courseCode, sessionDate, timestamp, isLate, lateMinutes, flagReason } = req.body;
+    if (!studentId || !fullName || !courseCode) {
+      return res.status(400).json({ error: "Missing required fields" });
+    }
+
+    const now = new Date();
+    const targetDate = sessionDate || format(now, "yyyy-MM-dd");
+    const targetTimestamp = timestamp || now.toISOString();
+
+    const recordData = {
+      studentId,
+      fullName,
+      courseCode,
+      sessionDate: targetDate,
+      timezoneUsed: "Australia/Perth",
+      ipAddress: "Manual Admin Entry",
+      lat: 0,
+      lng: 0,
+      signature: "ADMIN_MANUAL_ENTRY",
+      isFlagged: flagReason ? 1 : 0,
+      flagReason: flagReason || "",
+      isLate: isLate ? 1 : 0,
+      lateMinutes: lateMinutes || 0,
+      timestamp: targetTimestamp
+    };
+
+    const fs = checkFirestore();
+    if (fs) {
+      try {
+        await fs.collection("attendanceRecords").add(recordData);
+      } catch (error) {
+        handleFirestoreError(error);
+      }
+    }
+
+    const insert = db.prepare(`
+      INSERT INTO attendanceRecords (studentId, fullName, courseCode, sessionDate, timezoneUsed, ipAddress, lat, lng, signature, isFlagged, flagReason, isLate, lateMinutes, timestamp)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    insert.run(
+      studentId, fullName, courseCode, targetDate, "Australia/Perth", "Manual Admin Entry",
+      0, 0, "ADMIN_MANUAL_ENTRY", flagReason ? 1 : 0, flagReason || "", isLate ? 1 : 0, lateMinutes || 0, targetTimestamp
+    );
+
+    res.json({ success: true, record: recordData });
   });
 
   app.get("/api/attendance-list", async (req, res) => {

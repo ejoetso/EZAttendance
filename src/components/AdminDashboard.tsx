@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import * as XLSX from 'xlsx';
 import { 
   BarChart3, 
   Users, 
@@ -17,7 +18,9 @@ import {
   ArrowUpDown,
   Plus,
   QrCode,
-  X
+  X,
+  Eye,
+  FileSpreadsheet
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { QRCodeSVG } from 'qrcode.react';
@@ -31,6 +34,7 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
   const [filter, setFilter] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [dateFilter, setDateFilter] = useState('');
+  const [drillDownNode, setDrillDownNode] = useState<{ id: string; name: string; type: string } | null>(null);
   const [editingRecord, setEditingRecord] = useState<any>(null);
   const [dbStatus, setDbStatus] = useState<any>(null);
   const [syncing, setSyncing] = useState(false);
@@ -52,11 +56,6 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
     timezone: 'Australia/Perth',
     campusName: 'Perth Campus'
   });
-
-  useEffect(() => {
-    fetchData();
-    checkDbStatus();
-  }, []);
 
   const checkDbStatus = async () => {
     const headers = { 'x-admin-password': adminPassword || '' };
@@ -198,6 +197,24 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
   };
 
   const filteredRecords = records.filter(r => {
+    // 3D Graph Drill Down Filter
+    if (drillDownNode) {
+      const type = drillDownNode.type;
+      const val = drillDownNode.name.toLowerCase();
+      
+      if (type === 'student') {
+        if (r.fullName.toLowerCase() !== val && r.studentId.toLowerCase() !== drillDownNode.id.toLowerCase()) return false;
+      } else if (type === 'course') {
+        if (r.courseCode.toLowerCase() !== val) return false;
+      } else if (type === 'campus') {
+        if (r.campusName.toLowerCase() !== val) return false;
+      } else if (type === 'ip') {
+        if (r.ipAddress.toLowerCase() !== val) return false;
+      } else if (type === 'date') {
+        if (r.sessionDate !== drillDownNode.name) return false;
+      }
+    }
+
     // Category Filter
     const matchesCategory = 
       filter === 'all' || 
@@ -304,6 +321,33 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
     }
   };
 
+  const handleExportXLS = () => {
+    if (!sortedRecords || sortedRecords.length === 0) {
+      alert('No attendance records available to export.');
+      return;
+    }
+
+    const dataToExport = sortedRecords.map((r, idx) => ({
+      '#': idx + 1,
+      'Student ID': r.studentId,
+      'Full Name': r.fullName,
+      'Course Code': r.courseCode,
+      'Session Date': r.sessionDate,
+      'Clock-In Time': r.timestamp ? new Date(r.timestamp).toLocaleString() : 'N/A',
+      'Timezone': r.timezoneUsed || 'N/A',
+      'IP Address': r.ipAddress || 'N/A',
+      'Status': r.isLate ? `LATE (${r.lateMinutes || 0}m)` : 'ON-TIME',
+      'Verification': r.isFlagged ? `FLAGGED: ${r.flagReason || 'IP Cluster'}` : 'VERIFIED'
+    }));
+
+    const worksheet = XLSX.utils.json_to_sheet(dataToExport);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Attendance Records');
+    
+    const dateStr = new Date().toISOString().split('T')[0];
+    XLSX.writeFile(workbook, `Attendance_Records_${dateStr}.xlsx`);
+  };
+
   return (
     <div className="p-8 space-y-8 bg-zinc-50 min-h-screen">
       <header className="flex justify-between items-end">
@@ -324,8 +368,11 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
           >
             <RefreshCw size={20} className={loading ? "animate-spin" : ""} />
           </button>
-          <button className="flex items-center gap-2 px-4 py-2 bg-zinc-900 text-white rounded-lg font-medium hover:bg-zinc-800 transition-colors">
-            <Download size={18} /> Export Data
+          <button 
+            onClick={handleExportXLS}
+            className="flex items-center gap-2 px-4 py-2 bg-emerald-700 text-white rounded-lg font-bold hover:bg-emerald-800 transition-colors shadow-sm text-xs"
+          >
+            <FileSpreadsheet size={18} /> Export to XLS
           </button>
         </div>
       </header>
@@ -355,12 +402,16 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
           icon={<BarChart3 className="text-emerald-500" />} 
           label="Active Courses" 
           value={stats?.byCourse?.length || 0} 
-          trend="Across 2 campuses"
+          trend="Across campuses"
         />
       </div>
 
       {/* Knowledge Graph Section */}
-      <KnowledgeGraph adminPassword={adminPassword} />
+      <KnowledgeGraph 
+        adminPassword={adminPassword} 
+        onNodeSelect={setDrillDownNode}
+        selectedDrilledNode={drillDownNode}
+      />
 
       {/* Database Status */}
       <div className="bg-white p-6 rounded-2xl border border-zinc-200 shadow-sm space-y-4">
@@ -489,6 +540,37 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
             </div>
           </div>
         </div>
+
+        {drillDownNode && (
+          <div className="bg-indigo-50/80 border-y border-indigo-100 px-6 py-3.5 flex items-center justify-between text-xs transition-all animate-in fade-in duration-300">
+            <div className="flex items-center gap-3">
+              <span className="flex h-2.5 w-2.5 relative">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-indigo-600"></span>
+              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-indigo-800 font-bold uppercase tracking-wider text-[10px]">Active 2D Drill-Down:</span>
+                <span className="bg-indigo-600 text-white font-bold px-2 py-0.5 rounded text-[10px] uppercase tracking-wide">
+                  {drillDownNode.type}
+                </span>
+                <span className="text-zinc-900 font-extrabold bg-white px-2.5 py-1 rounded-lg border border-indigo-200 shadow-sm text-xs">
+                  {drillDownNode.name}
+                </span>
+              </div>
+              <span className="text-zinc-500 font-medium">
+                Showing <strong className="text-indigo-600 font-bold">{filteredRecords.length}</strong> matching attendance logs
+              </span>
+            </div>
+            <button 
+              onClick={() => {
+                setDrillDownNode(null);
+              }}
+              className="text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 bg-white border border-indigo-200 px-3 py-1.5 rounded-xl transition-all shadow-sm hover:shadow text-xs"
+            >
+              <X size={12} /> Clear Drill-down
+            </button>
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
