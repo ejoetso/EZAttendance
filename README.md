@@ -69,4 +69,13 @@ See [IMPLEMENTATION_GUIDE.md](IMPLEMENTATION_GUIDE.md) for Docker and Node deplo
 
 EzAttendance is available for a free 90-day evaluation. For a license key, commercial use, education use, institutional deployment, or collaboration, email **eozoe2025@gmail.com**.
 
+### Published pricing model
+
+- **Self-hosted Academic:** A$0 platform fee for verified education use; institution-managed infrastructure.
+- **Cloud Trial:** A$0 for 90 days for an individual educator pilot.
+- **Department Cloud:** A$39 AUD/month launch pricing for up to 10 educators and 1,000 students.
+- **Campus:** tailored annual agreement for multi-department or multi-campus use.
+
+Infrastructure, implementation, premium support, commercial rights and custom integration services may be quoted separately. Prices exclude GST where applicable.
+
 Copyright © 2026 Ejoe Tso. All rights reserved.
