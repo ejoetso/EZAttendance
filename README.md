@@ -12,6 +12,8 @@ EzAttendance combines dynamic LAN QR check-in, lecturer/course visibility, sched
 
 **Cloud trial:** [Open EzAttendance Cloud](https://ezattendance.ejoetso.com) — the landing page and full application are combined in one public Netlify deployment backed by persistent PostgreSQL storage.
 
+Academic educators can choose **Continue with Google** to create a verified 90-day cloud trial. Student QR codes open the cloud student check-in route directly. Institutions can apply for a free academic license through the Netlify form on the landing page.
+
 [Watch the guided demo](public/media/ezattendance-demo.mp4) · [Implementation guide](IMPLEMENTATION_GUIDE.md) · [License terms](LICENSE.md)
 
 ## Start a free 90-day local trial
@@ -47,6 +49,8 @@ These credentials are for evaluation only. Change them before entering real stud
 
 - 90-day signed offline evaluation licensing
 - Student QR check-in with live session validation
+- Direct cloud student routing from every displayed QR code
+- Verified Google educator sign-up with a 90-day cloud trial
 - Lecturer names derived from educator-course assignments
 - Superuser, educator, and student workflows
 - Course-scoped educator authorization

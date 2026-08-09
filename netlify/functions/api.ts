@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { getDatabase } from "@netlify/database";
 import { formatInTimeZone } from "date-fns-tz";
 
-type AuthUser = { id: number; username: string; displayName: string; role: "superuser" | "educator" };
+type AuthUser = { id: number; username: string; displayName: string; role: "superuser" | "educator"; trialExpiresAt?: string | null; profilePicture?: string | null };
 type AuthedRequest = Request & { authUser?: AuthUser };
 
 const app = express();
@@ -35,9 +35,11 @@ const recordSelect = `id, student_id AS "studentId", full_name AS "fullName", co
 async function getSessionUser(req: Request): Promise<AuthUser | null> {
   const token = String(req.headers["x-auth-token"] || req.headers["x-admin-password"] || "");
   if (!token) return null;
-  const result = await pool().query(`SELECT u.id, u.username, u.display_name AS "displayName", u.role
+  const result = await pool().query(`SELECT u.id, u.username, u.display_name AS "displayName", u.role,
+      u.trial_expires_at AS "trialExpiresAt", u.profile_picture AS "profilePicture"
     FROM auth_sessions s JOIN users u ON u.id = s.user_id
-    WHERE s.token_hash = $1 AND s.expires_at > NOW() AND u.is_active = TRUE`, [tokenHash(token)]);
+    WHERE s.token_hash = $1 AND s.expires_at > NOW() AND u.is_active = TRUE
+      AND (u.role = 'superuser' OR u.trial_expires_at IS NULL OR u.trial_expires_at > NOW())`, [tokenHash(token)]);
   return result.rows[0] || null;
 }
 
@@ -80,19 +82,85 @@ router.get("/license/status", (_req, res) => res.json({ active: true, status: "c
 router.post("/license/activate", (_req, res) => res.json({ active: true, status: "cloud-demo", licenseId: "EZATTENDANCE-CLOUD-DEMO", licenseType: "cloud-demo", daysRemaining: null }));
 router.get("/config", (req, res) => res.json({ appName: "EzAttendance Cloud", appUrl: `${req.protocol}://${req.get("host")}`, database: "Netlify Database (PostgreSQL)" }));
 
+router.get("/auth/google/start", async (req, res, next) => {
+  try {
+    const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
+    if (!clientId) return res.status(503).send("Google educator sign-up is being configured. Please use the trial account or license form for now.");
+    const state = crypto.randomBytes(32).toString("base64url");
+    await pool().query("DELETE FROM oauth_states WHERE expires_at <= NOW()");
+    await pool().query("INSERT INTO oauth_states (state_hash, expires_at) VALUES ($1, NOW() + INTERVAL '10 minutes')", [tokenHash(state)]);
+    const origin = `${req.headers["x-forwarded-proto"] || "https"}://${req.headers["x-forwarded-host"] || req.get("host")}`;
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: `${origin}/api/auth/google/callback`,
+      response_type: "code",
+      scope: "openid email profile",
+      state,
+      prompt: "select_account"
+    });
+    res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+  } catch (error) { next(error); }
+});
+
+router.get("/auth/google/callback", async (req, res, next) => {
+  try {
+    const code = String(req.query.code || "");
+    const state = String(req.query.state || "");
+    if (!code || !state || req.query.error) return res.redirect("/?view=admin&google_error=cancelled");
+    const stateResult = await pool().query("DELETE FROM oauth_states WHERE state_hash = $1 AND expires_at > NOW() RETURNING state_hash", [tokenHash(state)]);
+    if (!stateResult.rowCount) return res.status(400).send("Google sign-in request expired. Please return to EzAttendance and try again.");
+    const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
+    const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+    if (!clientId || !clientSecret) return res.status(503).send("Google educator sign-up is not configured.");
+    const origin = `${req.headers["x-forwarded-proto"] || "https"}://${req.headers["x-forwarded-host"] || req.get("host")}`;
+    const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, code, grant_type: "authorization_code", redirect_uri: `${origin}/api/auth/google/callback` })
+    });
+    const tokens: any = await tokenResponse.json();
+    if (!tokenResponse.ok || !tokens.access_token) return res.status(401).send("Google sign-in could not be completed.");
+    const profileResponse = await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers: { Authorization: `Bearer ${tokens.access_token}` } });
+    const profile: any = await profileResponse.json();
+    if (!profileResponse.ok || !profile.sub || !profile.email || !profile.email_verified) return res.status(401).send("A verified Google email address is required.");
+    const client = await pool().connect();
+    let userRow: any;
+    try {
+      await client.query("BEGIN");
+      const existing = await client.query("SELECT id, role, trial_expires_at FROM users WHERE google_sub = $1 OR LOWER(username) = LOWER($2) ORDER BY google_sub NULLS LAST LIMIT 1", [profile.sub, profile.email]);
+      if (existing.rows[0]) {
+        const trialExpiry = existing.rows[0].trial_expires_at || (existing.rows[0].role === "educator" ? new Date(Date.now() + 90 * 86400000) : null);
+        const updated = await client.query(`UPDATE users SET google_sub=$1, display_name=$2, profile_picture=$3, signup_source='google', trial_expires_at=$4, is_active=TRUE WHERE id=$5 RETURNING id,username,display_name AS "displayName",role,trial_expires_at AS "trialExpiresAt",profile_picture AS "profilePicture"`, [profile.sub, profile.name || profile.email, profile.picture || null, trialExpiry, existing.rows[0].id]);
+        userRow = updated.rows[0];
+      } else {
+        const created = await client.query(`INSERT INTO users(username,display_name,password_hash,role,google_sub,profile_picture,trial_expires_at,signup_source) VALUES($1,$2,$3,'educator',$4,$5,NOW()+INTERVAL '90 days','google') RETURNING id,username,display_name AS "displayName",role,trial_expires_at AS "trialExpiresAt",profile_picture AS "profilePicture"`, [profile.email, profile.name || profile.email, hashPassword(crypto.randomBytes(32).toString("hex")), profile.sub, profile.picture || null]);
+        userRow = created.rows[0];
+      }
+      const sessionToken = crypto.randomBytes(32).toString("hex");
+      await client.query("INSERT INTO auth_sessions (token_hash,user_id,expires_at) VALUES ($1,$2,NOW()+INTERVAL '12 hours')", [tokenHash(sessionToken), userRow.id]);
+      await client.query("UPDATE users SET last_login_at=NOW() WHERE id=$1", [userRow.id]);
+      await client.query("COMMIT");
+      return res.redirect(`/?view=admin#google_token=${encodeURIComponent(sessionToken)}`);
+    } catch (error) { await client.query("ROLLBACK"); throw error; }
+    finally { client.release(); }
+  } catch (error) { next(error); }
+});
+
 router.post("/auth/login", async (req, res, next) => {
   try {
     const username = String(req.body.username || "").trim();
     const password = String(req.body.password || "");
-    const result = await pool().query(`SELECT id, username, display_name AS "displayName", password_hash, role
-      FROM users WHERE LOWER(username) = LOWER($1) AND is_active = TRUE`, [username]);
+    const result = await pool().query(`SELECT id, username, display_name AS "displayName", password_hash, role,
+      trial_expires_at AS "trialExpiresAt", profile_picture AS "profilePicture"
+      FROM users WHERE LOWER(username) = LOWER($1) AND is_active = TRUE
+      AND (role = 'superuser' OR trial_expires_at IS NULL OR trial_expires_at > NOW())`, [username]);
     const row = result.rows[0];
     if (!row || !verifyPassword(password, row.password_hash)) return res.status(401).json({ error: "Invalid username or password" });
     const token = crypto.randomBytes(32).toString("hex");
     await pool().query("DELETE FROM auth_sessions WHERE expires_at <= NOW()");
     await pool().query("INSERT INTO auth_sessions (token_hash, user_id, expires_at) VALUES ($1, $2, NOW() + INTERVAL '12 hours')", [tokenHash(token), row.id]);
     await pool().query("UPDATE users SET last_login_at = NOW() WHERE id = $1", [row.id]);
-    const user: AuthUser = { id: Number(row.id), username: row.username, displayName: row.displayName, role: row.role };
+    const user: AuthUser = { id: Number(row.id), username: row.username, displayName: row.displayName, role: row.role, trialExpiresAt: row.trialExpiresAt, profilePicture: row.profilePicture };
     res.json({ token, user });
   } catch (error) { next(error); }
 });

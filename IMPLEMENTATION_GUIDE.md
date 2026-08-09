@@ -12,6 +12,8 @@ Copyright © 2026 Ejoe Tso. All rights reserved.
 
 The public cloud trial is available at **https://ezattendance.ejoetso.com**. It combines the project landing page, student check-in, educator dashboard, and superuser dashboard. The hosted edition uses Netlify Functions and Netlify Database (PostgreSQL); local Docker deployments continue to use SQLite.
 
+Educators can create a 90-day cloud workspace using **Continue with Google**. The account must have a verified Google email address. For a campus deployment or longer evaluation, complete the academic license form on the landing page.
+
 ## 2. Fast Docker deployment
 
 ```bash

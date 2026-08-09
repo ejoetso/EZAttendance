@@ -1,10 +1,44 @@
-import React from 'react';
-import { ArrowRight, BookOpen, CheckCircle2, Clock3, Github, GraduationCap, KeyRound, LockKeyhole, Mail, PlayCircle, QrCode, ShieldCheck, Users } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowRight, BookOpen, CheckCircle2, Clock3, Cloud, Github, GraduationCap, KeyRound, Laptop, LockKeyhole, Mail, PlayCircle, QrCode, ShieldCheck, Users } from 'lucide-react';
 import { GITHUB_PROJECT_URL, LICENSE_CONTACT_EMAIL } from '../lib/licensing';
 
 type LandingPageProps = {
   onStudentAccess: () => void;
   onStaffAccess: () => void;
+};
+
+const LicenseInquiryForm: React.FC = () => {
+  const [status, setStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
+
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setStatus('sending');
+    const form = event.currentTarget;
+    try {
+      const body = new URLSearchParams(new FormData(form) as any).toString();
+      const response = await fetch('/', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+      if (!response.ok) throw new Error('Submission failed');
+      form.reset();
+      setStatus('sent');
+    } catch {
+      setStatus('error');
+    }
+  };
+
+  return (
+    <form name="license-inquiry" method="POST" data-netlify="true" onSubmit={submit} className="grid gap-4 rounded-3xl border border-slate-200 bg-[#fbfaf7] p-7 shadow-sm sm:grid-cols-2">
+      <input type="hidden" name="form-name" value="license-inquiry" />
+      <label className="text-xs font-bold text-slate-600">NAME<input required name="name" className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-sm font-normal" /></label>
+      <label className="text-xs font-bold text-slate-600">ACADEMIC EMAIL<input required type="email" name="email" className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-sm font-normal" /></label>
+      <label className="text-xs font-bold text-slate-600">INSTITUTION<input required name="organisation" className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-sm font-normal" /></label>
+      <label className="text-xs font-bold text-slate-600">REQUEST<select name="use-case" className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-sm font-normal"><option>Free 90-day academic license</option><option>Education deployment</option><option>Commercial use</option><option>Research collaboration</option></select></label>
+      <label className="text-xs font-bold text-slate-600 sm:col-span-2">COURSE OR PROJECT DETAILS<textarea required name="message" rows={4} placeholder="Tell us your institution, course, expected users, and intended trial date." className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-sm font-normal" /></label>
+      {status === 'sent' && <p className="rounded-xl bg-emerald-50 p-4 text-sm font-semibold text-emerald-800 sm:col-span-2">Thank you. Your free academic license request has been submitted to EzAttendance.</p>}
+      {status === 'error' && <p className="rounded-xl bg-red-50 p-4 text-sm font-semibold text-red-700 sm:col-span-2">The form could not be submitted. Please email {LICENSE_CONTACT_EMAIL}.</p>}
+      <button disabled={status === 'sending'} className="rounded-xl bg-[#17345c] px-6 py-3 font-bold text-white disabled:opacity-60 sm:col-span-2">{status === 'sending' ? 'Submitting…' : 'Apply for a free academic license'}</button>
+      <p className="text-xs leading-5 text-slate-500 sm:col-span-2">Applications are delivered securely through the hosted Netlify form. Academic use is reviewed separately from commercial licensing.</p>
+    </form>
+  );
 };
 
 export const LandingPage: React.FC<LandingPageProps> = ({ onStudentAccess, onStaffAccess }) => (
@@ -75,6 +109,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStudentAccess, onSta
       </div>
     </section>
 
+    <section className="border-y border-slate-200 bg-[#102a4c] py-20 text-white" id="get-started">
+      <div className="mx-auto max-w-7xl px-6 lg:px-10">
+        <div className="max-w-3xl"><p className="text-xs font-bold uppercase tracking-[0.2em] text-[#d5be83]">Start using EzAttendance</p><h2 className="mt-4 font-serif text-4xl font-semibold">Choose cloud trial or deploy on your campus network.</h2><p className="mt-4 max-w-2xl leading-7 text-slate-300">Academic staff can begin with Google sign-in for a personal 90-day educator workspace, or request a free institutional evaluation license below.</p></div>
+        <div className="mt-12 grid gap-6 lg:grid-cols-2">
+          <article className="rounded-3xl border border-white/15 bg-white/5 p-7 sm:p-9"><Cloud className="text-[#d5be83]" size={28} /><h3 className="mt-5 text-2xl font-bold">Cloud trial</h3><ol className="mt-6 space-y-4 text-sm leading-6 text-slate-200"><li><strong className="text-white">1.</strong> Select Educator & superuser login.</li><li><strong className="text-white">2.</strong> Continue with a verified Google account to create your educator trial.</li><li><strong className="text-white">3.</strong> Add course schedules, activate a session, and share the student QR code.</li></ol><button onClick={onStaffAccess} className="mt-8 rounded-xl bg-white px-6 py-3 font-bold text-[#102a4c]">Start educator cloud trial</button></article>
+          <article className="rounded-3xl border border-white/15 bg-white/5 p-7 sm:p-9"><Laptop className="text-[#d5be83]" size={28} /><h3 className="mt-5 text-2xl font-bold">Campus or local deployment</h3><ol className="mt-6 space-y-4 text-sm leading-6 text-slate-200"><li><strong className="text-white">1.</strong> Download the Docker package from GitHub.</li><li><strong className="text-white">2.</strong> Configure the campus LAN URL and start the persistent database.</li><li><strong className="text-white">3.</strong> Apply below for a free 90-day academic license and follow the implementation guide.</li></ol><a href={GITHUB_PROJECT_URL} target="_blank" rel="noreferrer" className="mt-8 inline-flex rounded-xl border border-white/30 px-6 py-3 font-bold text-white">Open deployment package</a></article>
+        </div>
+      </div>
+    </section>
+
     <section className="border-y border-slate-200 bg-[#f7f5ef] py-20">
       <div className="mx-auto max-w-7xl px-6 lg:px-10">
         <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end"><div className="max-w-2xl"><p className="text-xs font-bold uppercase tracking-[0.2em] text-[#a77c22]">Product walkthrough</p><h2 className="mt-4 font-serif text-4xl font-semibold text-[#102a4c]">See the complete academic workflow.</h2><p className="mt-4 leading-7 text-slate-600">Follow the student check-in, educator course management, and superuser oversight experience before deploying your own 90-day evaluation.</p></div><a href={GITHUB_PROJECT_URL} target="_blank" rel="noreferrer" className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#17345c] px-6 py-3 font-bold text-white"><Github size={18} /> View public GitHub project</a></div>
@@ -86,7 +130,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStudentAccess, onSta
     <section className="bg-white py-20" id="license">
       <div className="mx-auto grid max-w-7xl gap-12 px-6 lg:grid-cols-[.85fr_1.15fr] lg:px-10">
         <div><span className="inline-flex rounded-xl bg-[#17345c] p-3 text-white"><KeyRound size={24} /></span><h2 className="mt-6 font-serif text-4xl font-semibold text-[#102a4c]">Apply for a free evaluation license.</h2><p className="mt-4 leading-7 text-slate-600">EzAttendance includes a 90-day local evaluation. For commercial use, education deployment, licensing, or collaboration, contact Ejoe Tso.</p><a href={`mailto:${LICENSE_CONTACT_EMAIL}`} className="mt-6 inline-flex items-center gap-2 font-bold text-[#17345c]"><Mail size={18} /> {LICENSE_CONTACT_EMAIL}</a></div>
-        <form name="license-inquiry" method="POST" data-netlify="true" className="grid gap-4 rounded-3xl border border-slate-200 bg-[#fbfaf7] p-7 shadow-sm sm:grid-cols-2"><input type="hidden" name="form-name" value="license-inquiry" /><label className="text-xs font-bold text-slate-600">NAME<input required name="name" className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-sm font-normal" /></label><label className="text-xs font-bold text-slate-600">EMAIL<input required type="email" name="email" className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-sm font-normal" /></label><label className="text-xs font-bold text-slate-600">ORGANISATION<input name="organisation" className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-sm font-normal" /></label><label className="text-xs font-bold text-slate-600">USE CASE<select name="use-case" className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-sm font-normal"><option>Education trial</option><option>Commercial use</option><option>Collaboration</option><option>Other</option></select></label><label className="text-xs font-bold text-slate-600 sm:col-span-2">MESSAGE<textarea name="message" rows={4} className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-sm font-normal" /></label><button className="rounded-xl bg-[#17345c] px-6 py-3 font-bold text-white sm:col-span-2">Submit license inquiry</button></form>
+        <LicenseInquiryForm />
       </div>
     </section>
 
