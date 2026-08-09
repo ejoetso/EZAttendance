@@ -8,6 +8,10 @@ Copyright © 2026 Ejoe Tso. All rights reserved.
 - A Windows, macOS, or Linux host on the same network as student devices
 - A modern browser with location access enabled for student check-in
 
+## Cloud access
+
+The public cloud trial is available at **https://ezattendance.ejoetso.com**. It combines the project landing page, student check-in, educator dashboard, and superuser dashboard. The hosted edition uses Netlify Functions and Netlify Database (PostgreSQL); local Docker deployments continue to use SQLite.
+
 ## 2. Fast Docker deployment
 
 ```bash

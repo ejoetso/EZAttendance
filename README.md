@@ -10,6 +10,8 @@ Academic attendance management for students, educators, and institutional admini
 
 EzAttendance combines dynamic LAN QR check-in, lecturer/course visibility, scheduled and manually activated sessions, signed student records, role-scoped educator dashboards, bulk course import, exports, and superuser oversight in one deployable application.
 
+**Cloud trial:** [Open EzAttendance Cloud](https://ezattendance.ejoetso.com) — the landing page and full application are combined in one public Netlify deployment backed by persistent PostgreSQL storage.
+
 [Watch the guided demo](public/media/ezattendance-demo.mp4) · [Implementation guide](IMPLEMENTATION_GUIDE.md) · [License terms](LICENSE.md)
 
 ## Start a free 90-day local trial
@@ -51,6 +53,7 @@ These credentials are for evaluation only. Change them before entering real stud
 - Manual and scheduled sessions across IANA timezones
 - Copy/paste bulk schedule import from Excel, Sheets, CSV, or TSV
 - Persistent SQLite WAL database and Docker volume
+- Persistent Netlify Database for the hosted cloud trial
 - Attendance review, editing, flags, lateness, export, and dashboards
 - Responsive academic-professional landing and application UX
 

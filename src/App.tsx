@@ -118,7 +118,7 @@ export default function App() {
               </>
             ) : (
               <>
-                <button onClick={() => openLicensedView('student')} className="hidden rounded-lg px-4 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-100 sm:block">Student access</button>
+                <button onClick={() => openLicensedView('student')} className="hidden rounded-lg px-4 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-100 sm:block">Cloud access</button>
                 <button onClick={() => openLicensedView('admin')} className="rounded-lg bg-[#17345c] px-4 py-2.5 text-sm font-bold text-white transition hover:bg-[#102a4c]">Staff login</button>
               </>
             )}

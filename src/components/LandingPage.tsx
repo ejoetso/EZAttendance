@@ -14,7 +14,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStudentAccess, onSta
       <div className="relative mx-auto grid min-h-[680px] max-w-7xl items-center gap-14 px-6 py-20 lg:grid-cols-[1.08fr_.92fr] lg:px-10 lg:py-28">
         <div className="max-w-3xl">
           <div className="mb-8 inline-flex items-center gap-2 rounded-full border border-[#c6a968]/40 bg-white/80 px-4 py-2 text-xs font-bold uppercase tracking-[0.18em] text-[#17345c] shadow-sm">
-            <GraduationCap size={16} className="text-[#a77c22]" /> Academic attendance, made accountable
+            <GraduationCap size={16} className="text-[#a77c22]" /> EzAttendance Cloud · Live public trial
           </div>
           <h1 className="font-serif text-5xl font-semibold leading-[1.04] tracking-[-0.035em] text-[#102a4c] sm:text-6xl lg:text-7xl">
             A clearer standard for class attendance.
@@ -24,14 +24,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStudentAccess, onSta
           </p>
           <div className="mt-10 flex flex-col gap-3 sm:flex-row">
             <button onClick={onStudentAccess} className="group inline-flex min-h-14 items-center justify-center gap-3 rounded-xl bg-[#17345c] px-7 text-sm font-bold text-white shadow-xl shadow-slate-900/10 transition hover:bg-[#102a4c]">
-              Student clock-in <ArrowRight size={18} className="transition-transform group-hover:translate-x-1" />
+              Open Cloud Access <ArrowRight size={18} className="transition-transform group-hover:translate-x-1" />
             </button>
             <button onClick={onStaffAccess} className="inline-flex min-h-14 items-center justify-center gap-3 rounded-xl border border-slate-300 bg-white px-7 text-sm font-bold text-[#17345c] shadow-sm transition hover:border-[#17345c]">
               <LockKeyhole size={17} /> Educator & superuser login
             </button>
           </div>
           <div className="mt-9 flex flex-wrap gap-x-7 gap-y-3 text-sm text-slate-600">
-            {['Course-scoped educator access', 'Live attendance records', 'Persistent local database'].map(item => (
+            {['Course-scoped educator access', 'Live attendance records', 'Persistent cloud database'].map(item => (
               <span key={item} className="flex items-center gap-2"><CheckCircle2 size={16} className="text-emerald-700" /> {item}</span>
             ))}
           </div>
