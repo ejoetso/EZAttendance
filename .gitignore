@@ -10,3 +10,7 @@ coverage/
 *.db-journal
 *.db-shm
 *.db-wal
+.private/
+
+# Local Netlify folder
+.netlify

@@ -7,6 +7,8 @@ import { formatInTimeZone, toDate } from "date-fns-tz";
 import admin from "firebase-admin";
 
 import fs from "fs";
+import os from "os";
+import crypto from "crypto";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,9 +42,10 @@ function handleFirestoreError(error: any) {
   console.error("Firestore error (ignored):", error);
 }
 
-let dbPath = process.env.NODE_ENV === "production" 
-  ? path.join("/data", "attendance_v4.db") 
-  : path.join(__dirname, "attendance_v4.db");
+const databaseFileName = "ezattendance.db";
+let dbPath = process.env.DATABASE_PATH || (process.env.NODE_ENV === "production"
+  ? path.join("/data", databaseFileName)
+  : path.join(__dirname, databaseFileName));
 
 // Ensure directory exists or fallback to /tmp in production
 if (process.env.NODE_ENV === "production") {
@@ -53,11 +56,23 @@ if (process.env.NODE_ENV === "production") {
     }
   } catch (err) {
     console.warn("Failed to use /data directory, falling back to /tmp:", err);
-    dbPath = path.join("/tmp", "attendance_v4.db");
+    dbPath = path.join("/tmp", databaseFileName);
   }
 }
 
+const legacyDbPath = process.env.NODE_ENV === "production"
+  ? path.join(path.dirname(dbPath), "attendance_v4.db")
+  : path.join(__dirname, "attendance_v4.db");
+if (!fs.existsSync(dbPath) && fs.existsSync(legacyDbPath)) {
+  fs.copyFileSync(legacyDbPath, dbPath);
+  console.log(`Migrated legacy attendance database to ${dbPath}`);
+}
+
 const db = new Database(dbPath);
+db.pragma("journal_mode = WAL");
+db.pragma("foreign_keys = ON");
+db.pragma("busy_timeout = 5000");
+const licensePublicKey = fs.readFileSync(path.join(__dirname, "config", "license-public.pem"), "utf8");
 
 // Initialize Database
 db.exec(`
@@ -95,6 +110,39 @@ db.exec(`
     lateMinutes INTEGER DEFAULT 0
   );
 
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    displayName TEXT NOT NULL,
+    passwordHash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('superuser', 'educator')),
+    isActive INTEGER NOT NULL DEFAULT 1,
+    lastLoginAt DATETIME,
+    createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS educatorCourses (
+    userId INTEGER NOT NULL,
+    courseCode TEXT NOT NULL,
+    PRIMARY KEY (userId, courseCode),
+    FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS licenseState (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    licenseId TEXT NOT NULL,
+    licenseType TEXT NOT NULL,
+    activatedAt DATETIME NOT NULL,
+    expiresAt DATETIME NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_attendance_course_date
+    ON attendanceRecords(courseCode, sessionDate);
+  CREATE INDEX IF NOT EXISTS idx_attendance_student
+    ON attendanceRecords(studentId);
+  CREATE INDEX IF NOT EXISTS idx_schedules_course
+    ON courseSchedules(courseCode);
+
   -- Migration for existing databases
   PRAGMA table_info(attendanceRecords);
 `);
@@ -108,6 +156,29 @@ if (!columnNames.includes('isLate')) {
 }
 if (!columnNames.includes('lateMinutes')) {
   db.exec("ALTER TABLE attendanceRecords ADD COLUMN lateMinutes INTEGER DEFAULT 0");
+}
+
+const hashPassword = (password: string) => {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${hash}`;
+};
+
+const verifyPassword = (password: string, stored: string) => {
+  const [salt, hash] = stored.split(":");
+  if (!salt || !hash) return false;
+  const expected = Buffer.from(hash, "hex");
+  const actual = crypto.scryptSync(password, salt, expected.length);
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+};
+
+const superuserUsername = process.env.SUPERUSER_USERNAME || "admin@ezattendance";
+const superuserPassword = process.env.SUPERUSER_PASSWORD || "admin@123!!";
+const existingSuperuser = db.prepare("SELECT id FROM users WHERE role = 'superuser' LIMIT 1").get();
+if (!existingSuperuser) {
+  db.prepare("INSERT INTO users (username, displayName, passwordHash, role) VALUES (?, ?, ?, 'superuser')")
+    .run(superuserUsername, "EzAttendance Superuser", hashPassword(superuserPassword));
+  console.log(`Created initial EzAttendance superuser: ${superuserUsername}`);
 }
 
 // Seed Schedules
@@ -134,19 +205,67 @@ const insert = db.prepare(`
   WHERE NOT EXISTS (SELECT 1 FROM courseSchedules WHERE courseCode = ?)
 `);
 
-seedData.forEach(row => {
-  // Pass the courseCode (row[0]) as the 10th parameter for the WHERE NOT EXISTS check
-  insert.run(...row, row[0]);
-});
+// Sample courses are opt-in so a cleared production database stays empty.
+if (process.env.SEED_SAMPLE_COURSES === "true") {
+  seedData.forEach(row => {
+    insert.run(...row, row[0]);
+  });
+}
 
-// One-off update for PBT205 to fix location
-db.exec("UPDATE courseSchedules SET timezone='Australia/Adelaide', campusName='Adelaide Campus' WHERE courseCode='PBT205'");
+if (process.env.DEMO_MODE === "true") {
+  const demoUsername = process.env.DEMO_EDUCATOR_USERNAME || "educator@ezattendance";
+  const demoPassword = process.env.DEMO_EDUCATOR_PASSWORD || "educator@123!!";
+  let demoEducator = db.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE").get(demoUsername) as any;
+  if (!demoEducator) {
+    const result = db.prepare("INSERT INTO users (username, displayName, passwordHash, role) VALUES (?, ?, ?, 'educator')")
+      .run(demoUsername, "Demo Educator", hashPassword(demoPassword));
+    demoEducator = { id: Number(result.lastInsertRowid) };
+  }
+  const demoCode = "DEMO101";
+  db.prepare(`INSERT INTO courseSchedules (courseCode, courseName, dayOfWeek, startTime, endTime, timezone, lat, lng, campusName)
+    SELECT ?, ?, ?, ?, ?, ?, 0, 0, ? WHERE NOT EXISTS (SELECT 1 FROM courseSchedules WHERE courseCode = ?)`)
+    .run(demoCode, "EzAttendance Trial Class", formatInTimeZone(new Date(), "Australia/Perth", "EEEE"), "00:00", "23:59", "Australia/Perth", "Demo Campus", demoCode);
+  db.prepare("INSERT OR IGNORE INTO educatorCourses (userId, courseCode) VALUES (?, ?)").run(demoEducator.id, demoCode);
+}
 
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '5mb' }));
 
+  type AuthUser = { id: number; username: string; displayName: string; role: "superuser" | "educator" };
+  const sessions = new Map<string, { user: AuthUser; expiresAt: number }>();
+
   const PORT = Number(process.env.PORT) || 3000;
+
+  const getLanAddress = () => {
+    const interfaces = Object.entries(os.networkInterfaces()).sort(([left], [right]) => {
+      const virtualPattern = /vethernet|virtual|vmware|virtualbox|loopback|docker|wsl/i;
+      const preferredPattern = /wi-?fi|wlan|ethernet/i;
+      const score = (name: string) => (virtualPattern.test(name) ? 10 : 0) - (preferredPattern.test(name) ? 2 : 0);
+      return score(left) - score(right);
+    });
+    for (const [, addresses] of interfaces) {
+      for (const address of addresses || []) {
+        if (address.family === "IPv4" && !address.internal && !address.address.startsWith("169.254.")) {
+          return address.address;
+        }
+      }
+    }
+    return "localhost";
+  };
+
+  const getAppUrl = (req: express.Request) => {
+    const forwardedHost = req.headers["x-forwarded-host"];
+    const requestHost = String(Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost || req.headers.host || "");
+    const hostname = requestHost.split(":")[0];
+    const isLoopback = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "[::1]";
+    if (requestHost && !isLoopback) {
+      const forwardedProto = req.headers["x-forwarded-proto"];
+      return `${Array.isArray(forwardedProto) ? forwardedProto[0] : forwardedProto || req.protocol}://${requestHost}`;
+    }
+    if (process.env.APP_URL) return process.env.APP_URL.replace(/\/$/, "");
+    return `http://${getLanAddress()}:${PORT}`;
+  };
 
   // Run migration in background to avoid blocking server startup
   (async () => {
@@ -181,18 +300,210 @@ async function startServer() {
     }
   })();
 
-  // Admin Auth Middleware
-  const adminAuth = (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    const password = req.headers['x-admin-password'];
-    if (password === '97807723!') {
-      next();
-    } else {
-      res.status(401).json({ error: "Unauthorized" });
+  const createSession = (user: AuthUser) => {
+    const token = crypto.randomBytes(32).toString("hex");
+    sessions.set(token, { user, expiresAt: Date.now() + 12 * 60 * 60 * 1000 });
+    return token;
+  };
+
+  const getLicenseStatus = () => {
+    const state = db.prepare("SELECT * FROM licenseState WHERE id = 1").get() as any;
+    if (!state) return { active: false, status: "not_activated", trialDays: 90 };
+    const expiresAt = new Date(state.expiresAt);
+    const remainingMs = expiresAt.getTime() - Date.now();
+    const active = remainingMs > 0;
+    return {
+      active,
+      status: active ? "trial" : "expired",
+      licenseId: state.licenseId,
+      licenseType: state.licenseType,
+      activatedAt: state.activatedAt,
+      expiresAt: state.expiresAt,
+      daysRemaining: Math.max(0, Math.ceil(remainingMs / 86400000))
+    };
+  };
+
+  app.get("/api/license/status", (_req, res) => res.json(getLicenseStatus()));
+
+  app.post("/api/license/activate", (req, res) => {
+    const key = String(req.body.licenseKey || "").trim();
+    const [payloadPart, signaturePart] = key.split(".");
+    if (!payloadPart || !signaturePart) return res.status(400).json({ error: "Invalid license key format" });
+    try {
+      const valid = crypto.verify(null, Buffer.from(payloadPart), licensePublicKey, Buffer.from(signaturePart, "base64url"));
+      if (!valid) return res.status(400).json({ error: "License key signature is invalid" });
+      const payload = JSON.parse(Buffer.from(payloadPart, "base64url").toString("utf8"));
+      if (payload.v !== 1 || payload.type !== "evaluation" || !Number.isInteger(payload.days) || payload.days < 1 || payload.days > 90 || !payload.id) {
+        return res.status(400).json({ error: "Unsupported license key" });
+      }
+      const existing = db.prepare("SELECT licenseId FROM licenseState WHERE id = 1").get() as any;
+      if (existing && existing.licenseId !== payload.id) return res.status(409).json({ error: "This installation has already been activated with another license" });
+      if (!existing) {
+        const activatedAt = new Date();
+        const expiresAt = new Date(activatedAt.getTime() + payload.days * 86400000);
+        db.prepare("INSERT INTO licenseState (id, licenseId, licenseType, activatedAt, expiresAt) VALUES (1, ?, ?, ?, ?)")
+          .run(payload.id, payload.type, activatedAt.toISOString(), expiresAt.toISOString());
+      }
+      res.json(getLicenseStatus());
+    } catch {
+      res.status(400).json({ error: "License key could not be verified" });
     }
+  });
+
+  const requireLicense = (_req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (!getLicenseStatus().active) return res.status(402).json({ error: "EzAttendance requires an active evaluation or commercial license", license: getLicenseStatus() });
+    next();
+  };
+
+  const getSessionUser = (req: express.Request) => {
+    const token = String(req.headers["x-auth-token"] || req.headers["x-admin-password"] || "");
+    const session = sessions.get(token);
+    if (!session || session.expiresAt <= Date.now()) {
+      if (session) sessions.delete(token);
+      return null;
+    }
+    return session.user;
+  };
+
+  app.post("/api/auth/login", requireLicense, (req, res) => {
+    const username = String(req.body.username || "").trim();
+    const password = String(req.body.password || "");
+    const row = db.prepare("SELECT * FROM users WHERE username = ? COLLATE NOCASE AND isActive = 1").get(username) as any;
+    if (!row || !verifyPassword(password, row.passwordHash)) return res.status(401).json({ error: "Invalid username or password" });
+    const user: AuthUser = { id: row.id, username: row.username, displayName: row.displayName, role: row.role };
+    const token = createSession(user);
+    db.prepare("UPDATE users SET lastLoginAt = CURRENT_TIMESTAMP WHERE id = ?").run(row.id);
+    res.json({ token, user });
+  });
+
+  app.post("/api/auth/logout", (req, res) => {
+    const token = String(req.headers["x-auth-token"] || req.headers["x-admin-password"] || "");
+    sessions.delete(token);
+    res.json({ success: true });
+  });
+
+  // Role-based admin authentication
+  const adminAuth = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (!getLicenseStatus().active) return res.status(402).json({ error: "Active EzAttendance license required", license: getLicenseStatus() });
+    const user = getSessionUser(req);
+    if (!user) return res.status(401).json({ error: "Authentication required" });
+    (req as any).authUser = user;
+    next();
+  };
+
+  const superuserAuth = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    adminAuth(req, res, () => {
+      if ((req as any).authUser.role !== "superuser") return res.status(403).json({ error: "Superuser access required" });
+      next();
+    });
+  };
+
+  const allowedCourses = (req: express.Request): string[] | null => {
+    const user = (req as any).authUser as AuthUser;
+    if (user.role === "superuser") return null;
+    return (db.prepare("SELECT courseCode FROM educatorCourses WHERE userId = ? ORDER BY courseCode").all(user.id) as any[]).map(row => row.courseCode);
+  };
+
+  const canAccessCourse = (req: express.Request, courseCode: string) => {
+    const courses = allowedCourses(req);
+    return courses === null || courses.includes(courseCode);
+  };
+
+  const includeLecturers = (schedules: any[]) => {
+    const lecturerRows = db.prepare(`
+      SELECT ec.courseCode, GROUP_CONCAT(u.displayName, ', ') AS lecturerNames
+      FROM educatorCourses ec
+      JOIN users u ON u.id = ec.userId
+      WHERE u.isActive = 1
+      GROUP BY ec.courseCode
+    `).all() as any[];
+    const lecturersByCourse = new Map(lecturerRows.map(row => [row.courseCode, row.lecturerNames]));
+    return schedules.map(schedule => ({
+      ...schedule,
+      lecturerNames: lecturersByCourse.get(schedule.courseCode) || "Lecturer to be assigned"
+    }));
   };
 
   // API Routes
-  app.get("/api/admin/db-check", adminAuth, async (req, res) => {
+  app.get("/api/config", (req, res) => {
+    res.json({
+      appName: "EzAttendance",
+      appUrl: getAppUrl(req),
+      database: path.basename(dbPath)
+    });
+  });
+
+  app.get("/api/auth/me", adminAuth, (req, res) => {
+    const user = (req as any).authUser as AuthUser;
+    res.json({ user, assignedCourses: allowedCourses(req) });
+  });
+
+  app.get("/api/superuser/educators", superuserAuth, (_req, res) => {
+    const educators = db.prepare(`
+      SELECT u.id, u.username, u.displayName, u.isActive, u.lastLoginAt, u.createdAt,
+             GROUP_CONCAT(ec.courseCode) AS assignedCourseCodes
+      FROM users u LEFT JOIN educatorCourses ec ON ec.userId = u.id
+      WHERE u.role = 'educator'
+      GROUP BY u.id ORDER BY u.displayName
+    `).all() as any[];
+    res.json(educators.map(user => ({
+      ...user,
+      assignedCourses: user.assignedCourseCodes ? user.assignedCourseCodes.split(",") : []
+    })));
+  });
+
+  app.post("/api/superuser/educators", superuserAuth, (req, res) => {
+    const { username, displayName, password, assignedCourses = [] } = req.body;
+    if (!username?.trim() || !displayName?.trim() || typeof password !== "string" || password.length < 8) {
+      return res.status(400).json({ error: "Username, display name, and a password of at least 8 characters are required" });
+    }
+    try {
+      const create = db.transaction(() => {
+        const result = db.prepare("INSERT INTO users (username, displayName, passwordHash, role) VALUES (?, ?, ?, 'educator')")
+          .run(username.trim(), displayName.trim(), hashPassword(password));
+        const assign = db.prepare("INSERT OR IGNORE INTO educatorCourses (userId, courseCode) VALUES (?, ?)");
+        for (const code of assignedCourses) assign.run(result.lastInsertRowid, String(code));
+        return result.lastInsertRowid;
+      });
+      res.status(201).json({ success: true, id: create() });
+    } catch (error: any) {
+      res.status(409).json({ error: error.code === "SQLITE_CONSTRAINT_UNIQUE" ? "Username already exists" : error.message });
+    }
+  });
+
+  app.put("/api/superuser/educators/:id", superuserAuth, (req, res) => {
+    const id = Number(req.params.id);
+    const { username, displayName, password, isActive, assignedCourses = [] } = req.body;
+    const educator = db.prepare("SELECT id FROM users WHERE id = ? AND role = 'educator'").get(id);
+    if (!educator) return res.status(404).json({ error: "Educator not found" });
+    if (!username?.trim() || !displayName?.trim()) return res.status(400).json({ error: "Username and display name are required" });
+    if (password && String(password).length < 8) return res.status(400).json({ error: "New password must contain at least 8 characters" });
+    try {
+      db.transaction(() => {
+        if (password) {
+          db.prepare("UPDATE users SET username = ?, displayName = ?, isActive = ?, passwordHash = ? WHERE id = ?")
+            .run(username.trim(), displayName.trim(), isActive ? 1 : 0, hashPassword(password), id);
+        } else {
+          db.prepare("UPDATE users SET username = ?, displayName = ?, isActive = ? WHERE id = ?")
+            .run(username.trim(), displayName.trim(), isActive ? 1 : 0, id);
+        }
+        db.prepare("DELETE FROM educatorCourses WHERE userId = ?").run(id);
+        const assign = db.prepare("INSERT INTO educatorCourses (userId, courseCode) VALUES (?, ?)");
+        for (const code of assignedCourses) assign.run(id, String(code));
+      })();
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(409).json({ error: error.code === "SQLITE_CONSTRAINT_UNIQUE" ? "Username already exists" : error.message });
+    }
+  });
+
+  app.delete("/api/superuser/educators/:id", superuserAuth, (req, res) => {
+    const result = db.prepare("DELETE FROM users WHERE id = ? AND role = 'educator'").run(Number(req.params.id));
+    if (!result.changes) return res.status(404).json({ error: "Educator not found" });
+    res.json({ success: true });
+  });
+
+  app.get("/api/admin/db-check", superuserAuth, async (req, res) => {
     const status = {
       sqlite: "connected",
       firestore: "disconnected",
@@ -226,7 +537,7 @@ async function startServer() {
     res.json(status);
   });
 
-  app.post("/api/admin/db-sync", adminAuth, async (req, res) => {
+  app.post("/api/admin/db-sync", superuserAuth, async (req, res) => {
     try {
       if (!admin.apps.length) {
         return res.status(500).json({ error: "Firebase Admin not initialized" });
@@ -272,7 +583,7 @@ async function startServer() {
   });
 
   // Isolated Firestore Check Endpoint
-  app.get("/api/admin/firestore-history", adminAuth, async (req, res) => {
+  app.get("/api/admin/firestore-history", superuserAuth, async (req, res) => {
     const { studentId } = req.query;
     
     try {
@@ -310,7 +621,7 @@ async function startServer() {
   });
 
   // Migration Endpoint: Extract from Firestore to SQLite
-  app.post("/api/admin/migrate-from-firestore", adminAuth, async (req, res) => {
+  app.post("/api/admin/migrate-from-firestore", superuserAuth, async (req, res) => {
     try {
       if (!admin.apps.length) {
         return res.status(500).json({ error: "Firebase Admin not initialized" });
@@ -369,21 +680,28 @@ async function startServer() {
       try {
         const snapshot = await fs.collection("courseSchedules").get();
         const schedules = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        if (schedules.length > 0) return res.json(schedules);
+        if (schedules.length > 0) return res.json(includeLecturers(schedules));
       } catch (error) {
         handleFirestoreError(error);
       }
     }
-    const schedules = db.prepare("SELECT * FROM courseSchedules").all();
-    res.json(schedules);
+    const schedules = db.prepare("SELECT * FROM courseSchedules").all() as any[];
+    res.json(includeLecturers(schedules));
   });
 
   app.post("/api/admin/schedules", adminAuth, async (req, res) => {
     const { courseCode, courseName, dayOfWeek, startTime, endTime, timezone, campusName } = req.body;
 
+    if (![courseCode, courseName, dayOfWeek, startTime, endTime, timezone, campusName].every(value => typeof value === "string" && value.trim())) {
+      return res.status(400).json({ error: "All course schedule fields are required" });
+    }
+    if (startTime >= endTime) {
+      return res.status(400).json({ error: "End time must be after start time" });
+    }
+
     const newSchedule = {
-      courseCode,
-      courseName,
+      courseCode: courseCode.trim().toUpperCase(),
+      courseName: courseName.trim(),
       dayOfWeek,
       startTime,
       endTime,
@@ -410,14 +728,120 @@ async function startServer() {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    insert.run(
+    const result = insert.run(
       newSchedule.courseCode, newSchedule.courseName, newSchedule.dayOfWeek,
       newSchedule.startTime, newSchedule.endTime, newSchedule.timezone,
       newSchedule.lat, newSchedule.lng, newSchedule.campusName,
       newSchedule.allowedIPs, newSchedule.isManualOpen, newSchedule.manualExpiry
     );
 
+    const authUser = (req as any).authUser as AuthUser;
+    if (authUser.role === "educator") {
+      db.prepare("INSERT OR IGNORE INTO educatorCourses (userId, courseCode) VALUES (?, ?)").run(authUser.id, newSchedule.courseCode);
+    }
+    res.status(201).json({ success: true, id: result.lastInsertRowid });
+  });
+
+  app.post("/api/admin/schedules/bulk", adminAuth, (req, res) => {
+    const schedules = Array.isArray(req.body.schedules) ? req.body.schedules : [];
+    if (!schedules.length) return res.status(400).json({ error: "No course schedules were supplied" });
+    if (schedules.length > 250) return res.status(400).json({ error: "A maximum of 250 schedules can be imported at once" });
+
+    const validDays = new Set(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]);
+    const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
+    const errors: Array<{ row: number; error: string }> = [];
+    const validRows: any[] = [];
+
+    schedules.forEach((schedule: any, index: number) => {
+      const row = index + 1;
+      const normalized = {
+        courseCode: String(schedule.courseCode || "").trim().toUpperCase(),
+        courseName: String(schedule.courseName || "").trim(),
+        dayOfWeek: String(schedule.dayOfWeek || "").trim(),
+        startTime: String(schedule.startTime || "").trim(),
+        endTime: String(schedule.endTime || "").trim(),
+        timezone: String(schedule.timezone || "Australia/Perth").trim(),
+        campusName: String(schedule.campusName || "").trim()
+      };
+      if (!normalized.courseCode || !normalized.courseName || !normalized.campusName) errors.push({ row, error: "Course code, course name, and campus are required" });
+      else if (!validDays.has(normalized.dayOfWeek)) errors.push({ row, error: "Day must be Monday through Sunday" });
+      else if (!timePattern.test(normalized.startTime) || !timePattern.test(normalized.endTime)) errors.push({ row, error: "Times must use 24-hour HH:mm format" });
+      else if (normalized.startTime >= normalized.endTime) errors.push({ row, error: "End time must be after start time" });
+      else {
+        try { new Intl.DateTimeFormat("en-AU", { timeZone: normalized.timezone }).format(); validRows.push(normalized); }
+        catch { errors.push({ row, error: "Invalid IANA timezone" }); }
+      }
+    });
+
+    if (!validRows.length) return res.status(400).json({ error: "No valid schedules to import", errors });
+
+    const authUser = (req as any).authUser as AuthUser;
+    const insertSchedule = db.prepare(`
+      INSERT INTO courseSchedules (courseCode, courseName, dayOfWeek, startTime, endTime, timezone, lat, lng, campusName, allowedIPs, isManualOpen, manualExpiry)
+      VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, NULL, 0, NULL)
+    `);
+    const findDuplicate = db.prepare("SELECT id FROM courseSchedules WHERE courseCode = ? AND dayOfWeek = ? AND startTime = ? AND endTime = ?");
+    const assignCourse = db.prepare("INSERT OR IGNORE INTO educatorCourses (userId, courseCode) VALUES (?, ?)");
+    let imported = 0;
+    let skipped = 0;
+    db.transaction(() => {
+      for (const schedule of validRows) {
+        if (findDuplicate.get(schedule.courseCode, schedule.dayOfWeek, schedule.startTime, schedule.endTime)) {
+          skipped++;
+          continue;
+        }
+        insertSchedule.run(schedule.courseCode, schedule.courseName, schedule.dayOfWeek, schedule.startTime, schedule.endTime, schedule.timezone, schedule.campusName);
+        if (authUser.role === "educator") assignCourse.run(authUser.id, schedule.courseCode);
+        imported++;
+      }
+    })();
+
+    res.status(201).json({ success: true, imported, skipped, rejected: errors.length, errors });
+  });
+
+  app.get("/api/admin/schedules", adminAuth, (req, res) => {
+    const courses = allowedCourses(req);
+    if (courses === null) return res.json(includeLecturers(db.prepare("SELECT * FROM courseSchedules ORDER BY courseCode").all() as any[]));
+    if (!courses.length) return res.json([]);
+    const placeholders = courses.map(() => "?").join(",");
+    res.json(includeLecturers(db.prepare(`SELECT * FROM courseSchedules WHERE courseCode IN (${placeholders}) ORDER BY courseCode`).all(...courses) as any[]));
+  });
+
+  app.put("/api/admin/schedules/:id", adminAuth, (req, res) => {
+    const id = Number(req.params.id);
+    const { courseCode, courseName, dayOfWeek, startTime, endTime, timezone, campusName } = req.body;
+    if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: "Invalid schedule id" });
+    if (![courseCode, courseName, dayOfWeek, startTime, endTime, timezone, campusName].every(value => typeof value === "string" && value.trim())) {
+      return res.status(400).json({ error: "All course schedule fields are required" });
+    }
+    if (startTime >= endTime) return res.status(400).json({ error: "End time must be after start time" });
+
+    const current = db.prepare("SELECT * FROM courseSchedules WHERE id = ?").get(id) as any;
+    if (!current) return res.status(404).json({ error: "Course schedule not found" });
+    if (!canAccessCourse(req, current.courseCode)) return res.status(403).json({ error: "This course is not assigned to you" });
+
+    const nextCode = courseCode.trim().toUpperCase();
+    const update = db.transaction(() => {
+      db.prepare(`UPDATE courseSchedules SET courseCode = ?, courseName = ?, dayOfWeek = ?, startTime = ?, endTime = ?, timezone = ?, campusName = ? WHERE id = ?`)
+        .run(nextCode, courseName.trim(), dayOfWeek, startTime, endTime, timezone, campusName.trim(), id);
+      if (current.courseCode !== nextCode) {
+        db.prepare("UPDATE attendanceRecords SET courseCode = ? WHERE courseCode = ?").run(nextCode, current.courseCode);
+        db.prepare("UPDATE educatorCourses SET courseCode = ? WHERE courseCode = ?").run(nextCode, current.courseCode);
+      }
+    });
+    update();
     res.json({ success: true });
+  });
+
+  app.delete("/api/admin/schedules/:id", adminAuth, (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: "Invalid schedule id" });
+    const schedule = db.prepare("SELECT courseCode FROM courseSchedules WHERE id = ?").get(id) as any;
+    if (!schedule) return res.status(404).json({ error: "Course schedule not found" });
+    if (!canAccessCourse(req, schedule.courseCode)) return res.status(403).json({ error: "This course is not assigned to you" });
+    db.prepare("DELETE FROM courseSchedules WHERE id = ?").run(id);
+    db.prepare("DELETE FROM educatorCourses WHERE courseCode = ?").run(schedule.courseCode);
+    res.json({ success: true, preservedAttendanceRecords: true });
   });
 
   app.get("/api/active-sessions", async (req, res) => {
@@ -452,11 +876,12 @@ async function startServer() {
              localTimeStr <= s.endTime;
     });
 
-    res.json(active);
+    res.json(includeLecturers(active));
   });
 
   app.post("/api/admin/toggle-session", adminAuth, async (req, res) => {
     const { courseCode, isOpen, durationMinutes } = req.body;
+    if (!canAccessCourse(req, courseCode)) return res.status(403).json({ error: "This course is not assigned to you" });
     const expiry = isOpen ? new Date(Date.now() + durationMinutes * 60000).toISOString() : null;
     
     const fs = checkFirestore();
@@ -483,8 +908,14 @@ async function startServer() {
 
   app.get("/api/admin/graph-data", adminAuth, (req, res) => {
     try {
-      const records = db.prepare("SELECT * FROM attendanceRecords ORDER BY timestamp DESC").all() as any[];
-      const schedules = db.prepare("SELECT * FROM courseSchedules").all() as any[];
+      const courses = allowedCourses(req);
+      const placeholders = courses?.map(() => "?").join(",") || "";
+      const records = courses === null
+        ? db.prepare("SELECT * FROM attendanceRecords ORDER BY timestamp DESC").all() as any[]
+        : courses.length ? db.prepare(`SELECT * FROM attendanceRecords WHERE courseCode IN (${placeholders}) ORDER BY timestamp DESC`).all(...courses) as any[] : [];
+      const schedules = courses === null
+        ? db.prepare("SELECT * FROM courseSchedules").all() as any[]
+        : courses.length ? db.prepare(`SELECT * FROM courseSchedules WHERE courseCode IN (${placeholders})`).all(...courses) as any[] : [];
 
       const nodes: any[] = [];
       const links: any[] = [];
@@ -602,7 +1033,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/attendance", async (req, res) => {
+  app.post("/api/attendance", requireLicense, async (req, res) => {
     const { studentId, fullName, courseCode, lat, lng, signature } = req.body;
     const ipAddress = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
     const now = new Date();
@@ -782,6 +1213,7 @@ async function startServer() {
     if (!studentId || !fullName || !courseCode) {
       return res.status(400).json({ error: "Missing required fields" });
     }
+    if (!canAccessCourse(req, courseCode)) return res.status(403).json({ error: "This course is not assigned to you" });
 
     const now = new Date();
     const targetDate = sessionDate || format(now, "yyyy-MM-dd");
@@ -884,10 +1316,18 @@ async function startServer() {
     let sql = "SELECT * FROM attendanceRecords ";
     const params: any[] = [];
     
+    const courses = allowedCourses(req);
+    const conditions: string[] = [];
     if (lastTimestamp) {
-      sql += "WHERE timestamp < ? ";
+      conditions.push("timestamp < ?");
       params.push(lastTimestamp);
     }
+    if (courses !== null) {
+      if (!courses.length) return res.json([]);
+      conditions.push(`courseCode IN (${courses.map(() => "?").join(",")})`);
+      params.push(...courses);
+    }
+    if (conditions.length) sql += `WHERE ${conditions.join(" AND ")} `;
     
     sql += "ORDER BY timestamp DESC LIMIT ?";
     params.push(limitNum);
@@ -934,10 +1374,15 @@ async function startServer() {
       }
     }
 
-    const total = db.prepare("SELECT COUNT(*) as count FROM attendanceRecords").get() as any;
-    const flagged = db.prepare("SELECT COUNT(*) as count FROM attendanceRecords WHERE isFlagged = 1").get() as any;
-    const late = db.prepare("SELECT COUNT(*) as count FROM attendanceRecords WHERE isLate = 1").get() as any;
-    const byCourse = db.prepare("SELECT courseCode, COUNT(*) as count FROM attendanceRecords GROUP BY courseCode").all();
+    const courses = allowedCourses(req);
+    const scope = courses === null ? { clause: "", params: [] as string[] } : {
+      clause: courses.length ? ` WHERE courseCode IN (${courses.map(() => "?").join(",")})` : " WHERE 1 = 0",
+      params: courses
+    };
+    const total = db.prepare(`SELECT COUNT(*) as count FROM attendanceRecords${scope.clause}`).get(...scope.params) as any;
+    const flagged = db.prepare(`SELECT COUNT(*) as count FROM attendanceRecords${scope.clause}${scope.clause ? " AND" : " WHERE"} isFlagged = 1`).get(...scope.params) as any;
+    const late = db.prepare(`SELECT COUNT(*) as count FROM attendanceRecords${scope.clause}${scope.clause ? " AND" : " WHERE"} isLate = 1`).get(...scope.params) as any;
+    const byCourse = db.prepare(`SELECT courseCode, COUNT(*) as count FROM attendanceRecords${scope.clause} GROUP BY courseCode`).all(...scope.params);
     
     res.json({
       total: total.count,
@@ -949,6 +1394,9 @@ async function startServer() {
 
   app.post("/api/admin/update-record", adminAuth, async (req, res) => {
     const { id, isFlagged, flagReason, isLate } = req.body;
+    const record = db.prepare("SELECT courseCode FROM attendanceRecords WHERE id = ?").get(id) as any;
+    if (!record) return res.status(404).json({ error: "Attendance record not found" });
+    if (!canAccessCourse(req, record.courseCode)) return res.status(403).json({ error: "This course is not assigned to you" });
     
     const fs = checkFirestore();
     if (fs && typeof id === 'string') {
@@ -970,6 +1418,9 @@ async function startServer() {
 
   app.delete("/api/admin/records/:id", adminAuth, async (req, res) => {
     const { id } = req.params;
+    const record = db.prepare("SELECT courseCode FROM attendanceRecords WHERE id = ?").get(id) as any;
+    if (!record) return res.status(404).json({ error: "Attendance record not found" });
+    if (!canAccessCourse(req, record.courseCode)) return res.status(403).json({ error: "This course is not assigned to you" });
     
     const fs = checkFirestore();
     if (fs && id.length > 10) { // Firestore IDs are usually long strings

@@ -1,5 +1,8 @@
 {
-  "name": "Ejoe University Attendance Record System",
-  "description": "Multi-campus secure attendance system with timezone detection and AI fraud monitoring.",
-  "requestFramePermissions": []
+  "name": "EzAttendance",
+  "description": "Role-based academic attendance management with dynamic QR check-in, Docker deployment, and a 90-day local evaluation.",
+  "requestFramePermissions": ["geolocation"],
+  "copyright": "Copyright © 2026 Ejoe Tso. All rights reserved.",
+  "contact": "eozoe2025@gmail.com",
+  "repository": "https://github.com/ejoetso/EZAttendance"
 }

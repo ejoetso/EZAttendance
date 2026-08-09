@@ -19,12 +19,15 @@ import { KnowledgeGraph } from './KnowledgeGraph';
 import { format } from 'date-fns';
 import { cn } from '../lib/utils';
 import { QRCodeSVG } from 'qrcode.react';
+import { useAppUrl } from '../lib/appConfig';
 
 export const StudentClockIn: React.FC = () => {
+  const appUrl = useAppUrl();
   const [activeSessions, setActiveSessions] = useState<any[]>([]);
-  const [allCourses, setAllCourses] = useState<string[]>(['IPP221', 'ATW306', 'SIA322', 'DIT100', 'DIT102']);
+  const [allCourses, setAllCourses] = useState<string[]>([]);
+  const [courseDetails, setCourseDetails] = useState<any[]>([]);
   const [selectedCourse, setSelectedCourse] = useState<string>('');
-  const [selectedUnit, setSelectedUnit] = useState<string>('DIT100');
+  const [selectedUnit, setSelectedUnit] = useState<string>('');
   const [formData, setFormData] = useState({ studentId: '', fullName: '' });
   const [mathChallenge, setMathChallenge] = useState({ a: 0, b: 0, result: 0 });
   const [userAnswer, setUserAnswer] = useState('');
@@ -35,7 +38,6 @@ export const StudentClockIn: React.FC = () => {
   const [currentTime, setCurrentTime] = useState(new Date());
   const [showQR, setShowQR] = useState(false);
   const [attendanceList, setAttendanceList] = useState<any[]>([]);
-  const [visitors, setVisitors] = useState({ daily: 0, weekly: 0, monthly: 0, total: 1500 });
   const [pastStudents, setPastStudents] = useState<any[]>([]);
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
 
@@ -48,15 +50,15 @@ export const StudentClockIn: React.FC = () => {
     fetchAllCourses();
     fetchPastStudents();
     generateChallenge();
+    const sessionRefreshTimer = setInterval(() => {
+      fetchActiveSessions();
+      fetchAllCourses();
+    }, 5000);
 
-    // Generate visitor stats
-    const daily = Math.floor(Math.random() * 50) + 10;
-    const weekly = Math.floor(Math.random() * 300) + 100;
-    const monthly = Math.floor(Math.random() * 800) + 400;
-    const total = 1500 + Math.floor(Math.random() * 500);
-    setVisitors({ daily, weekly, monthly, total });
-    
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      clearInterval(sessionRefreshTimer);
+    };
   }, []);
 
   const fetchPastStudents = async () => {
@@ -76,10 +78,9 @@ export const StudentClockIn: React.FC = () => {
       const res = await fetch('/api/schedules');
       const data = await res.json();
       const uniqueCodes = Array.from(new Set(data.map((s: any) => s.courseCode))) as string[];
-      if (uniqueCodes.length > 0) {
-        setAllCourses(uniqueCodes);
-        if (!selectedUnit) setSelectedUnit(uniqueCodes[0]);
-      }
+      setCourseDetails(Array.isArray(data) ? data : []);
+      setAllCourses(uniqueCodes);
+      setSelectedUnit(current => uniqueCodes.includes(current) ? current : (uniqueCodes[0] || ''));
     } catch (err) {
       console.error("Failed to fetch all courses", err);
     }
@@ -144,8 +145,9 @@ export const StudentClockIn: React.FC = () => {
     try {
       const res = await fetch('/api/active-sessions');
       const data = await res.json();
-      setActiveSessions(data);
-      if (data.length > 0) setSelectedCourse(data[0].courseCode);
+      const sessions = Array.isArray(data) ? data : [];
+      setActiveSessions(sessions);
+      setSelectedUnit(current => current || sessions[0]?.courseCode || '');
     } catch (err) {
       console.error("Failed to fetch sessions", err);
     }
@@ -216,7 +218,7 @@ export const StudentClockIn: React.FC = () => {
   };
 
   return (
-    <div className="max-w-md mx-auto p-6 space-y-8 relative">
+    <div className="mx-auto max-w-5xl px-5 py-10 space-y-8 relative sm:px-8 lg:py-14">
       <button 
         onClick={() => setShowQR(true)}
         className="absolute top-6 right-6 p-2 bg-white border border-zinc-200 rounded-full shadow-sm hover:bg-zinc-50 transition-colors text-zinc-600"
@@ -225,11 +227,11 @@ export const StudentClockIn: React.FC = () => {
         <QrCode size={20} />
       </button>
 
-      <header className="text-center space-y-4 pt-4">
-        <div className="flex flex-col items-center gap-4">
-          <div className="bg-white p-4 rounded-2xl border-2 border-zinc-100 shadow-md">
+      <header className="rounded-3xl border border-slate-200 bg-[#f7f5ef] p-7 shadow-sm sm:p-10">
+        <div className="flex flex-col items-center gap-6 text-center sm:flex-row sm:text-left">
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-md shrink-0">
             <QRCodeSVG 
-              value="http://tiny.cc/ejoecas1" 
+              value={appUrl}
               size={120}
               level="H"
               includeMargin={false}
@@ -237,16 +239,16 @@ export const StudentClockIn: React.FC = () => {
             />
           </div>
           <div className="space-y-1">
-            <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-emerald-100 text-emerald-600 mb-1">
+            <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-[#17345c] text-white mb-2">
               <ShieldCheck size={24} />
             </div>
-            <h1 className="text-2xl font-bold tracking-tight text-zinc-900">Ejoe University Attendance</h1>
+            <h1 className="font-serif text-3xl font-bold tracking-tight text-[#102a4c] sm:text-4xl">Student attendance check-in</h1>
             <p className="text-zinc-500 text-sm">Scan to Clock-In • Secure Session</p>
           </div>
         </div>
       </header>
 
-      <div className="bg-zinc-900 text-white p-4 rounded-2xl shadow-xl space-y-3">
+      <div className="bg-[#102a4c] text-white p-6 rounded-2xl shadow-xl space-y-3 sm:p-8">
         <div className="flex justify-between items-center">
           <div className="flex items-center gap-2 text-sm opacity-70">
             <Globe size={14} />
@@ -264,22 +266,22 @@ export const StudentClockIn: React.FC = () => {
         </div>
       </div>
 
-      <div className="grid grid-cols-4 gap-2">
-        <div className="bg-indigo-50 border border-indigo-100 p-2 rounded-xl text-center">
-          <div className="text-[10px] text-indigo-600 font-bold uppercase tracking-wider">Today</div>
-          <div className="text-lg font-bold text-indigo-900 leading-none mt-1">{visitors.daily}</div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="bg-white border border-slate-200 p-4 rounded-xl text-center shadow-sm">
+          <div className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">Courses</div>
+          <div className="text-2xl font-bold text-[#102a4c] leading-none mt-2">{allCourses.length}</div>
         </div>
-        <div className="bg-indigo-50 border border-indigo-100 p-2 rounded-xl text-center">
-          <div className="text-[10px] text-indigo-600 font-bold uppercase tracking-wider">7 Days</div>
-          <div className="text-lg font-bold text-indigo-900 leading-none mt-1">{visitors.weekly}</div>
+        <div className="bg-white border border-slate-200 p-4 rounded-xl text-center shadow-sm">
+          <div className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">Active sessions</div>
+          <div className="text-2xl font-bold text-[#102a4c] leading-none mt-2">{activeSessions.length}</div>
         </div>
-        <div className="bg-indigo-50 border border-indigo-100 p-2 rounded-xl text-center">
-          <div className="text-[10px] text-indigo-600 font-bold uppercase tracking-wider">30 Days</div>
-          <div className="text-lg font-bold text-indigo-900 leading-none mt-1">{visitors.monthly}</div>
+        <div className="bg-white border border-slate-200 p-4 rounded-xl text-center shadow-sm">
+          <div className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">Attending now</div>
+          <div className="text-2xl font-bold text-[#102a4c] leading-none mt-2">{attendanceList.length}</div>
         </div>
-        <div className="bg-zinc-900 border border-zinc-800 p-2 rounded-xl text-center">
-          <div className="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">Total</div>
-          <div className="text-lg font-bold text-white leading-none mt-1">{visitors.total}</div>
+        <div className="bg-[#17345c] border border-[#17345c] p-4 rounded-xl text-center shadow-sm">
+          <div className="text-[10px] text-slate-300 font-bold uppercase tracking-wider">System</div>
+          <div className="text-sm font-bold text-white leading-none mt-2">Verified</div>
         </div>
       </div>
 
@@ -313,7 +315,7 @@ export const StudentClockIn: React.FC = () => {
             </button>
           </motion.div>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-6">
+          <form onSubmit={handleSubmit} className="space-y-7 rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-10">
             <div className="space-y-4">
               <div className="space-y-2">
                 <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-2">
@@ -324,9 +326,10 @@ export const StudentClockIn: React.FC = () => {
                   onChange={(e) => setSelectedUnit(e.target.value)}
                   className="w-full p-3 bg-white border border-zinc-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none transition-all"
                 >
-                  {allCourses.map(unit => (
-                    <option key={unit} value={unit}>{unit}</option>
-                  ))}
+                  {allCourses.map(unit => {
+                    const course = courseDetails.find(schedule => schedule.courseCode === unit);
+                    return <option key={unit} value={unit}>{unit}{course ? ` — ${course.courseName} · ${course.lecturerNames}` : ''}</option>;
+                  })}
                 </select>
               </div>
 
@@ -335,17 +338,25 @@ export const StudentClockIn: React.FC = () => {
                   <Clock size={14} /> Active Session
                 </label>
                 {activeSessions.filter(s => s.courseCode === selectedUnit).length > 0 ? (
-                  <select
-                    value={selectedCourse}
-                    onChange={(e) => setSelectedCourse(e.target.value)}
-                    className="w-full p-3 bg-white border border-zinc-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none transition-all"
-                  >
-                    {activeSessions.filter(s => s.courseCode === selectedUnit).map(s => (
-                      <option key={s.courseCode} value={s.courseCode}>
-                        {s.courseCode} - {s.courseName} ({s.timezone.split('/')[1]})
-                      </option>
-                    ))}
-                  </select>
+                  <>
+                    <select
+                      value={selectedCourse}
+                      onChange={(e) => setSelectedCourse(e.target.value)}
+                      className="w-full p-3 bg-white border border-zinc-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none transition-all"
+                    >
+                      {activeSessions.filter(s => s.courseCode === selectedUnit).map(s => (
+                        <option key={s.courseCode} value={s.courseCode}>
+                          {s.courseCode} — {s.courseName} · Lecturer: {s.lecturerNames} ({s.timezone.split('/')[1]})
+                        </option>
+                      ))}
+                    </select>
+                    {selectedSession && (
+                      <div className="mt-3 flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm">
+                        <div><p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Lecturer</p><p className="mt-1 font-bold text-[#102a4c]">{selectedSession.lecturerNames}</p></div>
+                        <div className="text-right"><p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Course</p><p className="mt-1 font-semibold text-slate-700">{selectedSession.courseName}</p></div>
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 text-sm flex items-start gap-3">
                     <AlertCircle className="shrink-0 mt-0.5" size={18} />
@@ -444,7 +455,7 @@ export const StudentClockIn: React.FC = () => {
             )}
 
             <button
-              disabled={status === 'loading' || activeSessions.length === 0}
+              disabled={status === 'loading' || !selectedSession}
               className="w-full py-4 bg-zinc-900 text-white rounded-2xl font-bold shadow-lg hover:bg-zinc-800 active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
             >
               {status === 'loading' ? <Loader2 className="animate-spin" /> : <ShieldCheck />}
@@ -560,7 +571,7 @@ export const StudentClockIn: React.FC = () => {
 
               <div className="bg-white p-4 rounded-2xl border-2 border-zinc-100 inline-block">
                 <QRCodeSVG 
-                  value="http://tiny.cc/ejoecas1" 
+                  value={appUrl}
                   size={240}
                   level="H"
                   includeMargin={false}
@@ -569,7 +580,7 @@ export const StudentClockIn: React.FC = () => {
               </div>
               
               <div className="text-xs font-mono text-zinc-400 break-all bg-zinc-50 p-3 rounded-xl border border-zinc-100">
-                tiny.cc/ejoecas1
+                {appUrl}
               </div>
             </motion.div>
           </motion.div>

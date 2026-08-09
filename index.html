@@ -3,9 +3,23 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Ejoe University Attendance Record System</title>
+    <title>EzAttendance</title>
+    <meta name="description" content="Academic attendance, made accountable. Docker-ready with a free 90-day local evaluation." />
+    <meta property="og:title" content="EzAttendance" />
+    <meta property="og:description" content="Academic attendance, made accountable." />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="/og.png" />
   </head>
   <body>
+    <form name="license-inquiry" netlify hidden>
+      <input type="text" name="name" />
+      <input type="email" name="email" />
+      <input type="text" name="organisation" />
+      <input type="text" name="use-case" />
+      <textarea name="message"></textarea>
+    </form>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

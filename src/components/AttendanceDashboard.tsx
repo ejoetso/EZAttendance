@@ -34,9 +34,9 @@ export const AttendanceDashboard: React.FC<{ adminPassword?: string }> = ({ admi
 
   const fetchDashboardData = async () => {
     try {
-      const pwd = adminPassword || '97807723!';
+      const pwd = adminPassword || '';
       const [schedulesRes, activeRes] = await Promise.all([
-        fetch('/api/schedules'),
+        fetch('/api/admin/schedules', { headers: { 'x-admin-password': pwd } }),
         fetch('/api/active-sessions')
       ]);
 
@@ -44,7 +44,8 @@ export const AttendanceDashboard: React.FC<{ adminPassword?: string }> = ({ admi
       const activeData = await activeRes.json();
 
       setSchedules(Array.isArray(schedulesData) ? schedulesData : []);
-      setActiveSessions(Array.isArray(activeData) ? activeData : []);
+      const allowedCodes = new Set((Array.isArray(schedulesData) ? schedulesData : []).map((schedule: any) => schedule.courseCode));
+      setActiveSessions(Array.isArray(activeData) ? activeData.filter((session: any) => allowedCodes.has(session.courseCode)) : []);
 
       // Fetch admin records and stats
       const recordsRes = await fetch('/api/admin/records', {
@@ -75,7 +76,7 @@ export const AttendanceDashboard: React.FC<{ adminPassword?: string }> = ({ admi
     fetchDashboardData();
     const interval = setInterval(fetchDashboardData, 10000); // refresh every 10 seconds
     return () => clearInterval(interval);
-  }, []);
+  }, [adminPassword]);
 
   const openClassAttendanceModal = async (session: any) => {
     setSelectedClassSession(session);

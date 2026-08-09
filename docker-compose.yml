@@ -1,0 +1,20 @@
+services:
+  ezattendance:
+    build: .
+    container_name: ezattendance
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      APP_URL: "${APP_URL:-http://localhost:3000}"
+      SUPERUSER_USERNAME: "${SUPERUSER_USERNAME:-admin@ezattendance}"
+      SUPERUSER_PASSWORD: "${SUPERUSER_PASSWORD:-admin@123!!}"
+      DEMO_MODE: "${DEMO_MODE:-true}"
+      DEMO_EDUCATOR_USERNAME: "${DEMO_EDUCATOR_USERNAME:-educator@ezattendance}"
+      DEMO_EDUCATOR_PASSWORD: "${DEMO_EDUCATOR_PASSWORD:-educator@123!!}"
+    volumes:
+      - ezattendance_data:/data
+
+volumes:
+  ezattendance_data:

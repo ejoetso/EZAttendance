@@ -24,7 +24,7 @@ export async function processAdminPrompt(prompt: string, adminPassword: string) 
     model: "gemini-3-flash-preview",
     contents: prompt,
     config: {
-      systemInstruction: "You are an AI assistant for Ejoe University Attendance System. You help admins insert attendance records from natural language. If the user provides details for an attendance record, call the insertAttendance tool. If details are missing, ask for them.",
+      systemInstruction: "You are an AI assistant for EzAttendance. You help admins insert attendance records from natural language. If the user provides details for an attendance record, call the insertAttendance tool. If details are missing, ask for them.",
       tools: [{ functionDeclarations: [insertAttendanceTool] }]
     }
   });

@@ -20,13 +20,18 @@ import {
   QrCode,
   X,
   Eye,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Pencil,
+  Trash2,
+  ClipboardPaste
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { QRCodeSVG } from 'qrcode.react';
 import { KnowledgeGraph } from './KnowledgeGraph';
+import { useAppUrl } from '../lib/appConfig';
 
-export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPassword }) => {
+export const AdminDashboard: React.FC<{ adminPassword?: string; currentUser?: any }> = ({ adminPassword, currentUser }) => {
+  const appUrl = useAppUrl();
   const [stats, setStats] = useState<any>(null);
   const [records, setRecords] = useState<any[]>([]);
   const [schedules, setSchedules] = useState<any[]>([]);
@@ -43,6 +48,15 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const [isAddingSchedule, setIsAddingSchedule] = useState(false);
+  const [showBulkScheduleModal, setShowBulkScheduleModal] = useState(false);
+  const [bulkScheduleText, setBulkScheduleText] = useState('');
+  const [bulkImporting, setBulkImporting] = useState(false);
+  const [bulkImportResult, setBulkImportResult] = useState<any>(null);
+  const [editingSchedule, setEditingSchedule] = useState<any>(null);
+  const [educators, setEducators] = useState<any[]>([]);
+  const [editingEducator, setEditingEducator] = useState<any>(null);
+  const [showEducatorModal, setShowEducatorModal] = useState(false);
+  const [educatorForm, setEducatorForm] = useState({ username: '', displayName: '', password: '', isActive: true, assignedCourses: [] as string[] });
   const [firestoreHistory, setFirestoreHistory] = useState<any[]>([]);
   const [loadingFirestore, setLoadingFirestore] = useState(false);
   const [migrating, setMigrating] = useState(false);
@@ -142,7 +156,7 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
       const [statsRes, recordsRes, schedulesRes] = await Promise.all([
         fetch('/api/admin/stats', { headers }),
         fetch('/api/admin/records', { headers }),
-        fetch('/api/schedules')
+        fetch('/api/admin/schedules', { headers })
       ]);
       const statsData = await statsRes.json();
       const recordsData = await recordsRes.json();
@@ -294,18 +308,22 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
     }
   };
 
-  const handleAddSchedule = async (e: React.FormEvent) => {
+  const handleSaveSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await fetch('/api/admin/schedules', {
-        method: 'POST',
+      const schedule = editingSchedule || newSchedule;
+      const res = await fetch(editingSchedule ? `/api/admin/schedules/${editingSchedule.id}` : '/api/admin/schedules', {
+        method: editingSchedule ? 'PUT' : 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-admin-password': adminPassword || ''
         },
-        body: JSON.stringify(newSchedule)
+        body: JSON.stringify(schedule)
       });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Unable to save course schedule');
       setIsAddingSchedule(false);
+      setEditingSchedule(null);
       setNewSchedule({
         courseCode: '',
         courseName: '',
@@ -316,9 +334,143 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
         campusName: 'Perth Campus'
       });
       fetchData();
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      alert(err.message || 'Unable to save course schedule');
     }
+  };
+
+  useEffect(() => {
+    fetchData();
+    checkDbStatus();
+    if (currentUser?.role === 'superuser') fetchEducators();
+    const syncTimer = window.setInterval(fetchData, 10000);
+    return () => window.clearInterval(syncTimer);
+  }, [adminPassword]);
+
+  const fetchEducators = async () => {
+    try {
+      const res = await fetch('/api/superuser/educators', { headers: { 'x-admin-password': adminPassword || '' } });
+      if (res.ok) setEducators(await res.json());
+    } catch (error) {
+      console.error(error);
+    }
+  };
+
+  const openEducatorEditor = (educator?: any) => {
+    setEditingEducator(educator || null);
+    setEducatorForm(educator ? {
+      username: educator.username,
+      displayName: educator.displayName,
+      password: '',
+      isActive: Boolean(educator.isActive),
+      assignedCourses: educator.assignedCourses || []
+    } : { username: '', displayName: '', password: '', isActive: true, assignedCourses: [] });
+    setShowEducatorModal(true);
+  };
+
+  const saveEducator = async (event: React.FormEvent) => {
+    event.preventDefault();
+    try {
+      const res = await fetch(editingEducator ? `/api/superuser/educators/${editingEducator.id}` : '/api/superuser/educators', {
+        method: editingEducator ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-admin-password': adminPassword || '' },
+        body: JSON.stringify(educatorForm)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Unable to save educator');
+      setShowEducatorModal(false);
+      fetchEducators();
+    } catch (error: any) {
+      alert(error.message || 'Unable to save educator');
+    }
+  };
+
+  const removeEducator = async (educator: any) => {
+    if (!confirm(`Remove educator login ${educator.username}? Attendance records will be preserved.`)) return;
+    const res = await fetch(`/api/superuser/educators/${educator.id}`, {
+      method: 'DELETE', headers: { 'x-admin-password': adminPassword || '' }
+    });
+    if (res.ok) fetchEducators();
+    else alert((await res.json()).error || 'Unable to remove educator');
+  };
+
+  const deleteSchedule = async (schedule: any) => {
+    if (!confirm(`Remove ${schedule.courseCode} and its schedule? Existing attendance records will be preserved.`)) return;
+    try {
+      const res = await fetch(`/api/admin/schedules/${schedule.id}`, {
+        method: 'DELETE',
+        headers: { 'x-admin-password': adminPassword || '' }
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Unable to remove course schedule');
+      fetchData();
+    } catch (err: any) {
+      alert(err.message || 'Unable to remove course schedule');
+    }
+  };
+
+  const parseDelimitedLine = (line: string, delimiter: string) => {
+    const values: string[] = [];
+    let value = '';
+    let quoted = false;
+    for (let index = 0; index < line.length; index++) {
+      const character = line[index];
+      if (character === '"') {
+        if (quoted && line[index + 1] === '"') { value += '"'; index++; }
+        else quoted = !quoted;
+      } else if (character === delimiter && !quoted) {
+        values.push(value.trim()); value = '';
+      } else value += character;
+    }
+    values.push(value.trim());
+    return values;
+  };
+
+  const parseBulkSchedules = (text: string) => {
+    const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    if (!lines.length) return [];
+    const delimiter = lines.some(line => line.includes('\t')) ? '\t' : ',';
+    const rows = lines.map(line => parseDelimitedLine(line, delimiter));
+    const normalizedHeaders = rows[0].map(value => value.toLowerCase().replace(/[^a-z]/g, ''));
+    const aliases: Record<string, string> = { coursecode: 'courseCode', code: 'courseCode', coursename: 'courseName', name: 'courseName', dayofweek: 'dayOfWeek', day: 'dayOfWeek', starttime: 'startTime', start: 'startTime', endtime: 'endTime', end: 'endTime', timezone: 'timezone', campusname: 'campusName', campus: 'campusName' };
+    const hasHeaders = normalizedHeaders.some(header => aliases[header] === 'courseCode');
+    const defaultFields = ['courseCode', 'courseName', 'dayOfWeek', 'startTime', 'endTime', 'timezone', 'campusName'];
+    const fields = hasHeaders ? normalizedHeaders.map(header => aliases[header] || header) : defaultFields;
+    return rows.slice(hasHeaders ? 1 : 0).map(row => {
+      const schedule: Record<string, string> = { timezone: 'Australia/Perth' };
+      fields.forEach((field, index) => { if (defaultFields.includes(field) && row[index] !== undefined && row[index] !== '') schedule[field] = row[index]; });
+      return schedule;
+    });
+  };
+
+  const importBulkSchedules = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const schedulesToImport = parseBulkSchedules(bulkScheduleText);
+    if (!schedulesToImport.length) return alert('Paste at least one course schedule row.');
+    setBulkImporting(true);
+    setBulkImportResult(null);
+    try {
+      const res = await fetch('/api/admin/schedules/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-admin-password': adminPassword || '' },
+        body: JSON.stringify({ schedules: schedulesToImport })
+      });
+      const data = await res.json();
+      setBulkImportResult(data);
+      if (!res.ok) return;
+      fetchData();
+      if (currentUser?.role === 'superuser') fetchEducators();
+    } catch (error: any) {
+      setBulkImportResult({ error: error.message || 'Bulk import failed' });
+    } finally {
+      setBulkImporting(false);
+    }
+  };
+
+  const scheduleDraft = editingSchedule || newSchedule;
+  const updateScheduleDraft = (changes: Record<string, string>) => {
+    if (editingSchedule) setEditingSchedule({ ...editingSchedule, ...changes });
+    else setNewSchedule({ ...newSchedule, ...changes });
   };
 
   const handleExportXLS = () => {
@@ -349,11 +501,11 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
   };
 
   return (
-    <div className="p-8 space-y-8 bg-zinc-50 min-h-screen">
+    <div className="mx-auto max-w-7xl px-5 py-10 space-y-8 min-h-screen sm:px-8">
       <header className="flex justify-between items-end">
         <div className="space-y-1">
-          <h1 className="text-3xl font-bold tracking-tight text-zinc-900">Ejoe University Attendance Record System</h1>
-          <p className="text-zinc-500">Multi-Campus Attendance Monitoring & Management</p>
+          <h1 className="text-3xl font-bold tracking-tight text-zinc-900">EzAttendance</h1>
+          <p className="text-zinc-500">{currentUser?.displayName} · {currentUser?.role === 'superuser' ? 'Superuser overview' : 'Educator class management'}</p>
         </div>
         <div className="flex gap-3">
           <button 
@@ -447,6 +599,40 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
         </div>
       </div>
 
+      {currentUser?.role === 'superuser' && (
+        <div className="bg-white p-6 rounded-2xl border border-zinc-200 shadow-sm space-y-4">
+          <div className="flex justify-between items-center">
+            <div>
+              <h2 className="font-bold text-zinc-900 flex items-center gap-2"><Users size={18} /> Educator Accounts</h2>
+              <p className="text-xs text-zinc-500 mt-1">Create logins, assign courses, and monitor educator access status.</p>
+            </div>
+            <button onClick={() => openEducatorEditor()} className="flex items-center gap-1 px-3 py-1.5 bg-indigo-600 text-white rounded-lg text-xs font-bold hover:bg-indigo-700">
+              <Plus size={14} /> Add Educator
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {educators.map(educator => (
+              <div key={educator.id} className="p-4 bg-zinc-50 rounded-xl border border-zinc-100 flex justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-sm text-zinc-900">{educator.displayName}</span>
+                    <span className={`text-[9px] px-2 py-0.5 rounded-full font-bold ${educator.isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>{educator.isActive ? 'ACTIVE' : 'DISABLED'}</span>
+                  </div>
+                  <p className="text-xs text-zinc-500">@{educator.username}</p>
+                  <p className="text-[10px] text-zinc-400 mt-2">Courses: {educator.assignedCourses.length ? educator.assignedCourses.join(', ') : 'None assigned'}</p>
+                  <p className="text-[10px] text-zinc-400">Last login: {educator.lastLoginAt ? new Date(educator.lastLoginAt).toLocaleString() : 'Never'}</p>
+                </div>
+                <div className="flex items-start gap-1 shrink-0">
+                  <button onClick={() => openEducatorEditor(educator)} className="p-2 bg-white border border-zinc-200 rounded-lg text-zinc-500 hover:text-indigo-600"><Pencil size={14} /></button>
+                  <button onClick={() => removeEducator(educator)} className="p-2 bg-white border border-zinc-200 rounded-lg text-zinc-500 hover:text-red-600"><Trash2 size={14} /></button>
+                </div>
+              </div>
+            ))}
+            {!educators.length && <p className="text-sm text-zinc-500">No educator accounts have been created.</p>}
+          </div>
+        </div>
+      )}
+
       {/* Session Control */}
       <div className="grid grid-cols-1 gap-6">
         <div className="bg-white p-6 rounded-2xl border border-zinc-200 shadow-sm space-y-4">
@@ -454,30 +640,39 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
             <h2 className="font-bold text-zinc-900 flex items-center gap-2">
               <Timer size={18} /> Course Schedules
             </h2>
-            <button 
-              onClick={() => setIsAddingSchedule(true)}
-              className="flex items-center gap-1 px-3 py-1.5 bg-zinc-900 text-white rounded-lg text-xs font-bold hover:bg-zinc-800 transition-all"
-            >
-              <Plus size={14} /> Add Schedule
-            </button>
+            <div className="flex items-center gap-2">
+              <button onClick={() => { setBulkImportResult(null); setShowBulkScheduleModal(true); }} className="flex items-center gap-1 px-3 py-1.5 bg-white border border-zinc-200 text-zinc-700 rounded-lg text-xs font-bold hover:border-indigo-400 transition-all">
+                <ClipboardPaste size={14} /> Paste Bulk
+              </button>
+              <button
+                onClick={() => setIsAddingSchedule(true)}
+                className="flex items-center gap-1 px-3 py-1.5 bg-zinc-900 text-white rounded-lg text-xs font-bold hover:bg-zinc-800 transition-all"
+              >
+                <Plus size={14} /> Add Schedule
+              </button>
+            </div>
           </div>
           <div className="space-y-3">
             {schedules.map(s => (
-              <div key={s.courseCode} className="flex items-center justify-between p-3 bg-zinc-50 rounded-xl border border-zinc-100">
+              <div key={s.id || s.courseCode} className="flex items-center justify-between gap-3 p-3 bg-zinc-50 rounded-xl border border-zinc-100">
                 <div>
                   <div className="text-sm font-bold text-zinc-900">{s.courseCode}</div>
-                  <div className="text-[10px] text-zinc-500 uppercase">{s.campusName}</div>
+                  <div className="text-[10px] text-zinc-500 uppercase">{s.courseName} · {s.dayOfWeek} {s.startTime}–{s.endTime} · {s.campusName}</div>
                 </div>
-                <button
-                  onClick={() => toggleSession(s.courseCode, !s.isManualOpen)}
-                  className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                    s.isManualOpen 
-                    ? 'bg-red-100 text-red-600 hover:bg-red-200' 
-                    : 'bg-emerald-100 text-emerald-600 hover:bg-emerald-200'
-                  }`}
-                >
-                  {s.isManualOpen ? <><Square size={14} /> Close Session</> : <><Play size={14} /> Open Session</>}
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button onClick={() => setEditingSchedule({ ...s })} className="p-2 rounded-lg bg-white border border-zinc-200 text-zinc-600 hover:text-indigo-600" title="Edit course schedule"><Pencil size={14} /></button>
+                  <button onClick={() => deleteSchedule(s)} className="p-2 rounded-lg bg-white border border-zinc-200 text-zinc-600 hover:text-red-600" title="Remove course schedule"><Trash2 size={14} /></button>
+                  <button
+                    onClick={() => toggleSession(s.courseCode, !s.isManualOpen)}
+                    className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                      s.isManualOpen
+                      ? 'bg-red-100 text-red-600 hover:bg-red-200'
+                      : 'bg-emerald-100 text-emerald-600 hover:bg-emerald-200'
+                    }`}
+                  >
+                    {s.isManualOpen ? <><Square size={14} /> Close</> : <><Play size={14} /> Open</>}
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -679,49 +874,107 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
           )}
         </div>
       </div>
+      {showEducatorModal && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-[110] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-zinc-200">
+            <div className="p-6 border-b border-zinc-100 bg-zinc-50 flex justify-between items-center">
+              <h3 className="text-lg font-bold text-zinc-900">{editingEducator ? 'Edit Educator' : 'Create Educator Login'}</h3>
+              <button onClick={() => setShowEducatorModal(false)}><X size={20} /></button>
+            </div>
+            <form onSubmit={saveEducator} className="p-6 space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1"><label className="text-xs font-bold text-zinc-500">USERNAME</label><input required value={educatorForm.username} onChange={e => setEducatorForm({...educatorForm, username: e.target.value})} className="w-full p-2 border rounded-lg" /></div>
+                <div className="space-y-1"><label className="text-xs font-bold text-zinc-500">DISPLAY NAME</label><input required value={educatorForm.displayName} onChange={e => setEducatorForm({...educatorForm, displayName: e.target.value})} className="w-full p-2 border rounded-lg" /></div>
+              </div>
+              <div className="space-y-1"><label className="text-xs font-bold text-zinc-500">{editingEducator ? 'NEW PASSWORD (LEAVE BLANK TO KEEP)' : 'PASSWORD'}</label><input required={!editingEducator} minLength={8} type="password" value={educatorForm.password} onChange={e => setEducatorForm({...educatorForm, password: e.target.value})} className="w-full p-2 border rounded-lg" /></div>
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-zinc-500">ASSIGNED COURSES</label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-48 overflow-y-auto p-3 bg-zinc-50 rounded-xl border">
+                  {schedules.map(schedule => {
+                    const checked = educatorForm.assignedCourses.includes(schedule.courseCode);
+                    return <label key={schedule.courseCode} className="flex items-center gap-2 text-xs"><input type="checkbox" checked={checked} onChange={() => setEducatorForm({...educatorForm, assignedCourses: checked ? educatorForm.assignedCourses.filter(code => code !== schedule.courseCode) : [...educatorForm.assignedCourses, schedule.courseCode]})} /> {schedule.courseCode}</label>;
+                  })}
+                </div>
+              </div>
+              {editingEducator && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={educatorForm.isActive} onChange={e => setEducatorForm({...educatorForm, isActive: e.target.checked})} /> Account active</label>}
+              <div className="flex gap-3 pt-2"><button type="button" onClick={() => setShowEducatorModal(false)} className="flex-1 py-2 bg-zinc-100 rounded-lg font-bold">Cancel</button><button type="submit" className="flex-1 py-2 bg-indigo-600 text-white rounded-lg font-bold">Save Educator</button></div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showBulkScheduleModal && (
+        <div className="fixed inset-0 bg-black/55 backdrop-blur-sm z-[115] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden border border-zinc-200">
+            <div className="p-6 border-b border-zinc-100 bg-zinc-50 flex justify-between items-start gap-4">
+              <div><h3 className="text-lg font-bold text-zinc-900 flex items-center gap-2"><ClipboardPaste size={19} /> Paste Bulk Course Schedules</h3><p className="mt-1 text-xs text-zinc-500">Copy rows directly from Excel or Google Sheets, or paste CSV data.</p></div>
+              <button onClick={() => setShowBulkScheduleModal(false)} className="p-2 rounded-lg hover:bg-zinc-200"><X size={20} /></button>
+            </div>
+            <form onSubmit={importBulkSchedules} className="p-6 space-y-5">
+              <div className="rounded-xl border border-indigo-100 bg-indigo-50 p-4 text-xs text-indigo-900">
+                <p className="font-bold">Column order</p>
+                <p className="mt-1 font-mono break-words">courseCode, courseName, dayOfWeek, startTime, endTime, timezone, campusName</p>
+                <p className="mt-2 text-indigo-700">Include the header row, or paste values in this exact order. Times use 24-hour HH:mm format. Timezone defaults to Australia/Perth when blank.</p>
+              </div>
+              <div className="space-y-2">
+                <div className="flex justify-between items-center"><label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Spreadsheet or CSV rows</label><button type="button" onClick={() => setBulkScheduleText('courseCode\tcourseName\tdayOfWeek\tstartTime\tendTime\ttimezone\tcampusName\nCS101\tIntroduction to Computing\tMonday\t09:00\t11:00\tAustralia/Perth\tMain Campus')} className="text-xs font-bold text-indigo-600 hover:text-indigo-800">Insert example</button></div>
+                <textarea required rows={10} value={bulkScheduleText} onChange={event => { setBulkScheduleText(event.target.value); setBulkImportResult(null); }} placeholder={'CS101\tIntroduction to Computing\tMonday\t09:00\t11:00\tAustralia/Perth\tMain Campus'} className="w-full resize-y rounded-xl border border-zinc-200 bg-zinc-50 p-4 font-mono text-xs leading-6 outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500" />
+              </div>
+              {bulkImportResult && (
+                <div className={`rounded-xl border p-4 text-sm ${bulkImportResult.success ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-800'}`}>
+                  {bulkImportResult.success ? <p className="font-bold">Imported {bulkImportResult.imported} schedule(s). {bulkImportResult.skipped || 0} duplicate(s) skipped. {bulkImportResult.rejected || 0} row(s) rejected.</p> : <p className="font-bold">{bulkImportResult.error}</p>}
+                  {bulkImportResult.errors?.length > 0 && <ul className="mt-2 max-h-28 overflow-y-auto space-y-1 text-xs">{bulkImportResult.errors.map((error: any) => <li key={`${error.row}-${error.error}`}>Row {error.row}: {error.error}</li>)}</ul>}
+                </div>
+              )}
+              <div className="flex gap-3"><button type="button" onClick={() => setShowBulkScheduleModal(false)} className="flex-1 py-3 bg-zinc-100 text-zinc-700 rounded-xl font-bold">Close</button><button disabled={bulkImporting || !bulkScheduleText.trim()} type="submit" className="flex-1 py-3 bg-indigo-600 text-white rounded-xl font-bold disabled:opacity-50">{bulkImporting ? 'Importing…' : 'Validate & import'}</button></div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Add Schedule Modal */}
-      {isAddingSchedule && (
+      {(isAddingSchedule || editingSchedule) && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-zinc-200">
             <div className="p-6 border-b border-zinc-100 bg-zinc-50">
-              <h3 className="text-lg font-bold text-zinc-900">Add New Course Schedule</h3>
+              <h3 className="text-lg font-bold text-zinc-900">{editingSchedule ? 'Edit Course Schedule' : 'Add New Course Schedule'}</h3>
             </div>
-            <form onSubmit={handleAddSchedule} className="p-6 space-y-4">
+            <form onSubmit={handleSaveSchedule} className="p-6 space-y-4">
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Course Code</label>
-                  <input required type="text" value={newSchedule.courseCode} onChange={e => setNewSchedule({...newSchedule, courseCode: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900" placeholder="e.g. CS101" />
+                  <input required type="text" value={scheduleDraft.courseCode} onChange={e => updateScheduleDraft({courseCode: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900" placeholder="e.g. CS101" />
                 </div>
                 <div className="space-y-2">
                   <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Course Name</label>
-                  <input required type="text" value={newSchedule.courseName} onChange={e => setNewSchedule({...newSchedule, courseName: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900" placeholder="e.g. Intro to CS" />
+                  <input required type="text" value={scheduleDraft.courseName} onChange={e => updateScheduleDraft({courseName: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900" placeholder="e.g. Intro to CS" />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Day of Week</label>
-                  <select value={newSchedule.dayOfWeek} onChange={e => setNewSchedule({...newSchedule, dayOfWeek: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900">
+                  <select value={scheduleDraft.dayOfWeek} onChange={e => updateScheduleDraft({dayOfWeek: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900">
                     {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map(d => <option key={d} value={d}>{d}</option>)}
                   </select>
                 </div>
                 <div className="space-y-2">
                   <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Campus</label>
-                  <input required type="text" value={newSchedule.campusName} onChange={e => setNewSchedule({...newSchedule, campusName: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900" placeholder="e.g. Main Campus" />
+                  <input required type="text" value={scheduleDraft.campusName} onChange={e => updateScheduleDraft({campusName: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900" placeholder="e.g. Main Campus" />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Start Time</label>
-                  <input required type="time" value={newSchedule.startTime} onChange={e => setNewSchedule({...newSchedule, startTime: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900" />
+                  <input required type="time" value={scheduleDraft.startTime} onChange={e => updateScheduleDraft({startTime: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900" />
                 </div>
                 <div className="space-y-2">
                   <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">End Time</label>
-                  <input required type="time" value={newSchedule.endTime} onChange={e => setNewSchedule({...newSchedule, endTime: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900" />
+                  <input required type="time" value={scheduleDraft.endTime} onChange={e => updateScheduleDraft({endTime: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900" />
                 </div>
               </div>
               <div className="space-y-2">
                 <label className="text-xs font-bold uppercase tracking-wider text-zinc-500">Timezone</label>
-                <select value={newSchedule.timezone} onChange={e => setNewSchedule({...newSchedule, timezone: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900">
+                <select value={scheduleDraft.timezone} onChange={e => updateScheduleDraft({timezone: e.target.value})} className="w-full p-2 border border-zinc-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-zinc-900">
                   <option value="Australia/Perth">Australia/Perth (GMT+8)</option>
                   <option value="Australia/Adelaide">Australia/Adelaide (GMT+10:30)</option>
                   <option value="Australia/Sydney">Australia/Sydney (GMT+10/11)</option>
@@ -729,8 +982,8 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
                 </select>
               </div>
               <div className="flex gap-3 pt-4">
-                <button type="button" onClick={() => setIsAddingSchedule(false)} className="flex-1 py-2 bg-zinc-100 text-zinc-600 rounded-lg font-bold hover:bg-zinc-200 transition-all">Cancel</button>
-                <button type="submit" className="flex-1 py-2 bg-zinc-900 text-white rounded-lg font-bold hover:bg-zinc-800 transition-all">Add Schedule</button>
+                <button type="button" onClick={() => { setIsAddingSchedule(false); setEditingSchedule(null); }} className="flex-1 py-2 bg-zinc-100 text-zinc-600 rounded-lg font-bold hover:bg-zinc-200 transition-all">Cancel</button>
+                <button type="submit" className="flex-1 py-2 bg-zinc-900 text-white rounded-lg font-bold hover:bg-zinc-800 transition-all">{editingSchedule ? 'Save Changes' : 'Add Schedule'}</button>
               </div>
             </form>
           </div>
@@ -817,7 +1070,7 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
 
             <div className="bg-white p-6 rounded-3xl border-2 border-zinc-100 inline-block shadow-sm">
               <QRCodeSVG 
-                value="http://tiny.cc/ejoecas1" 
+                value={appUrl}
                 size={320}
                 level="H"
                 includeMargin={false}
@@ -826,7 +1079,7 @@ export const AdminDashboard: React.FC<{ adminPassword?: string }> = ({ adminPass
             </div>
             
             <div className="text-sm font-mono text-zinc-500 break-all bg-zinc-50 p-4 rounded-xl border border-zinc-100">
-              tiny.cc/ejoecas1
+              {appUrl}
             </div>
           </div>
         </div>
