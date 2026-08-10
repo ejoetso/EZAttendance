@@ -7,7 +7,8 @@ import { LayoutDashboard, UserCircle, BarChart3, GraduationCap, LogOut } from 'l
 import { LICENSE_CONTACT_EMAIL, PUBLIC_TRIAL_LICENSE_KEY } from './lib/licensing';
 
 export default function App() {
-  const [view, setView] = useState<'landing' | 'student' | 'dashboard' | 'admin'>('landing');
+  const requestedView = new URLSearchParams(window.location.search).get('view');
+  const [view, setView] = useState<'landing' | 'student' | 'dashboard' | 'admin'>(requestedView === 'student' ? 'student' : requestedView === 'admin' ? 'admin' : 'landing');
   const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false);
   const [adminPassword, setAdminPassword] = useState('');
   const [adminUsername, setAdminUsername] = useState('');
@@ -24,6 +25,21 @@ export default function App() {
   useEffect(() => {
     generateAdminChallenge();
     fetch('/api/license/status').then(response => response.json()).then(setLicenseStatus).catch(console.error);
+    const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const googleToken = fragment.get('google_token');
+    if (googleToken) {
+      fetch('/api/auth/me', { headers: { 'x-auth-token': googleToken } })
+        .then(async response => {
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || 'Google sign-in failed');
+          setAdminPassword(googleToken);
+          setCurrentUser(data.user);
+          setIsAdminAuthenticated(true);
+          setView('admin');
+          window.history.replaceState({}, document.title, '/?view=admin');
+        })
+        .catch(error => alert(error.message || 'Google sign-in failed'));
+    }
   }, []);
 
   const openLicensedView = (target: 'student' | 'admin') => {
@@ -118,8 +134,8 @@ export default function App() {
               </>
             ) : (
               <>
-                <button onClick={() => openLicensedView('student')} className="hidden rounded-lg px-4 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-100 sm:block">Student access</button>
-                <button onClick={() => openLicensedView('admin')} className="rounded-lg bg-[#17345c] px-4 py-2.5 text-sm font-bold text-white transition hover:bg-[#102a4c]">Staff login</button>
+                <button onClick={() => openLicensedView('student')} className="hidden rounded-lg px-4 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-100 sm:block">Cloud access</button>
+                <button onClick={() => openLicensedView('admin')} className="rounded-lg bg-[#17345c] px-4 py-2.5 text-sm font-bold text-white transition hover:bg-[#102a4c]">Educator login</button>
               </>
             )}
           </div>
@@ -223,6 +239,15 @@ export default function App() {
             >
               Authenticate & Unlock
             </button>
+            <div className="flex items-center gap-3 text-xs font-bold uppercase tracking-wider text-slate-400"><span className="h-px flex-1 bg-slate-200" />or<span className="h-px flex-1 bg-slate-200" /></div>
+            <button
+              onClick={() => { window.location.href = '/api/auth/google/start'; }}
+              className="flex w-full items-center justify-center gap-3 rounded-xl border border-slate-300 bg-white py-3 font-bold text-slate-700 transition hover:border-[#17345c] hover:bg-slate-50"
+            >
+              <span className="grid h-6 w-6 place-items-center rounded-full bg-white text-base font-bold text-[#4285F4]">G</span>
+              Continue with Google for a 90-day educator trial
+            </button>
+            <p className="text-center text-xs leading-5 text-slate-500">New verified Google accounts receive an educator workspace for 90 days. Existing accounts return to their assigned courses.</p>
           </div>
         ) : view === 'dashboard' ? (
           <AttendanceDashboard adminPassword={adminPassword} />

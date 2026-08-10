@@ -32,6 +32,7 @@ import { useAppUrl } from '../lib/appConfig';
 
 export const AdminDashboard: React.FC<{ adminPassword?: string; currentUser?: any }> = ({ adminPassword, currentUser }) => {
   const appUrl = useAppUrl();
+  const studentAccessUrl = `${appUrl}/?view=student`;
   const [stats, setStats] = useState<any>(null);
   const [records, setRecords] = useState<any[]>([]);
   const [schedules, setSchedules] = useState<any[]>([]);
@@ -1070,7 +1071,7 @@ export const AdminDashboard: React.FC<{ adminPassword?: string; currentUser?: an
 
             <div className="bg-white p-6 rounded-3xl border-2 border-zinc-100 inline-block shadow-sm">
               <QRCodeSVG 
-                value={appUrl}
+                value={studentAccessUrl}
                 size={320}
                 level="H"
                 includeMargin={false}
@@ -1079,7 +1080,7 @@ export const AdminDashboard: React.FC<{ adminPassword?: string; currentUser?: an
             </div>
             
             <div className="text-sm font-mono text-zinc-500 break-all bg-zinc-50 p-4 rounded-xl border border-zinc-100">
-              {appUrl}
+              {studentAccessUrl}
             </div>
           </div>
         </div>

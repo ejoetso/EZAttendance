@@ -23,6 +23,7 @@ import { useAppUrl } from '../lib/appConfig';
 
 export const StudentClockIn: React.FC = () => {
   const appUrl = useAppUrl();
+  const studentAccessUrl = `${appUrl}/?view=student`;
   const [activeSessions, setActiveSessions] = useState<any[]>([]);
   const [allCourses, setAllCourses] = useState<string[]>([]);
   const [courseDetails, setCourseDetails] = useState<any[]>([]);
@@ -231,7 +232,7 @@ export const StudentClockIn: React.FC = () => {
         <div className="flex flex-col items-center gap-6 text-center sm:flex-row sm:text-left">
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-md shrink-0">
             <QRCodeSVG 
-              value={appUrl}
+              value={studentAccessUrl}
               size={120}
               level="H"
               includeMargin={false}
@@ -571,7 +572,7 @@ export const StudentClockIn: React.FC = () => {
 
               <div className="bg-white p-4 rounded-2xl border-2 border-zinc-100 inline-block">
                 <QRCodeSVG 
-                  value={appUrl}
+                value={studentAccessUrl}
                   size={240}
                   level="H"
                   includeMargin={false}
@@ -580,7 +581,7 @@ export const StudentClockIn: React.FC = () => {
               </div>
               
               <div className="text-xs font-mono text-zinc-400 break-all bg-zinc-50 p-3 rounded-xl border border-zinc-100">
-                {appUrl}
+                {studentAccessUrl}
               </div>
             </motion.div>
           </motion.div>
